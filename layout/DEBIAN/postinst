@@ -1,0 +1,32 @@
+#!/bin/sh
+set -e
+
+JB_PREFIX="/var/jb"
+if [ ! -d "$JB_PREFIX" ] && [ -d "/Applications" ]; then
+    JB_PREFIX=""
+fi
+
+mkdir -p "$JB_PREFIX/var/db/singboxjb"
+mkdir -p "$JB_PREFIX/var/log/singboxjb"
+chmod 0755 "$JB_PREFIX/var/db/singboxjb" "$JB_PREFIX/var/log/singboxjb"
+chown root:wheel "$JB_PREFIX/var/db/singboxjb" "$JB_PREFIX/var/log/singboxjb"
+
+DAEMON_BIN="$JB_PREFIX/usr/libexec/singboxjb/singboxd"
+if [ -f "$DAEMON_BIN" ]; then
+    chown root:wheel "$DAEMON_BIN"
+    chmod 0755 "$DAEMON_BIN"
+fi
+
+PLIST="$JB_PREFIX/Library/LaunchDaemons/com.baoye.singboxjb.daemon.plist"
+if [ -f "$PLIST" ]; then
+    chown root:wheel "$PLIST"
+    chmod 0644 "$PLIST"
+    launchctl bootout system/com.baoye.singboxjb.daemon >/dev/null 2>&1 || true
+    launchctl bootstrap system "$PLIST" >/dev/null 2>&1 || launchctl load -w "$PLIST" >/dev/null 2>&1 || true
+fi
+
+if command -v uicache >/dev/null 2>&1; then
+    uicache -p "$JB_PREFIX/Applications/SingBoxJB.app" >/dev/null 2>&1 || true
+fi
+
+exit 0

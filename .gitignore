@@ -1,0 +1,11 @@
+# Build artifacts and generated packages
+packages/
+.theos/
+layout/usr/
+*.deb
+*.o
+*.dylib
+
+# Editor / OS clutter
+.DS_Store
+Thumbs.db

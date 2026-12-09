@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+
+JB_PREFIX="/var/jb"
+if [ ! -d "$JB_PREFIX" ] && [ -d "/Applications" ]; then
+    JB_PREFIX=""
+fi
+
+PLIST="$JB_PREFIX/Library/LaunchDaemons/com.baoye.singboxjb.daemon.plist"
+launchctl bootout system/com.baoye.singboxjb.daemon >/dev/null 2>&1 || true
+if [ -f "$PLIST" ]; then
+    launchctl unload -w "$PLIST" >/dev/null 2>&1 || true
+fi
+
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    if command -v uicache >/dev/null 2>&1; then
+        uicache -u "$JB_PREFIX/Applications/SingBoxJB.app" >/dev/null 2>&1 || true
+    fi
+fi
+
+exit 0

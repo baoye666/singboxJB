@@ -1,0 +1,222 @@
+#import "SBDaemonClient.h"
+
+static NSString *const kDaemonBaseURL = @"http://127.0.0.1:19099";
+
+@implementation SBStatusModel
+@end
+
+@implementation SBLogEntryModel
+@end
+
+@interface SBDaemonClient ()
+@property (nonatomic, strong) NSURLSession *session;
+@end
+
+@implementation SBDaemonClient
+
++ (instancetype)sharedClient {
+	static SBDaemonClient *instance = nil;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		instance = [[SBDaemonClient alloc] init];
+	});
+	return instance;
+}
+
+- (instancetype)init {
+	self = [super init];
+	if (self) {
+		NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+		cfg.timeoutIntervalForRequest = 10.0;
+		cfg.timeoutIntervalForResource = 15.0;
+		_session = [NSURLSession sessionWithConfiguration:cfg];
+	}
+	return self;
+}
+
+- (void)requestPath:(NSString *)path
+             method:(NSString *)method
+           jsonBody:(NSDictionary * _Nullable)bodyDict
+            timeout:(NSTimeInterval)timeout
+         completion:(void (^)(NSDictionary * _Nullable json, NSError * _Nullable error))completion {
+	NSURL *url = [NSURL URLWithString:[kDaemonBaseURL stringByAppendingString:path]];
+	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
+	                                                 cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+	                                             timeoutInterval:timeout];
+	req.HTTPMethod = method;
+	if (bodyDict != nil) {
+		NSError *encodeErr = nil;
+		NSData *data = [NSJSONSerialization dataWithJSONObject:bodyDict options:0 error:&encodeErr];
+		if (encodeErr) {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				completion(nil, encodeErr);
+			});
+			return;
+		}
+		req.HTTPBody = data;
+		[req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+	}
+
+	NSURLSessionDataTask *task = [self.session dataTaskWithRequest:req
+	                                             completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable response, NSError * _Nullable error) {
+		if (error) {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				completion(nil, error);
+			});
+			return;
+		}
+
+		NSHTTPURLResponse *httpResp = (NSHTTPURLResponse *)response;
+		NSDictionary *dict = nil;
+		NSError *parseErr = nil;
+		if (data.length > 0) {
+			id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseErr];
+			if ([obj isKindOfClass:[NSDictionary class]]) {
+				dict = (NSDictionary *)obj;
+			}
+		}
+
+		if (httpResp.statusCode >= 400) {
+			NSString *msg = dict[@"error"];
+			if (![msg isKindOfClass:[NSString class]] || msg.length == 0) {
+				msg = [NSString stringWithFormat:@"HTTP %ld", (long)httpResp.statusCode];
+			}
+			NSError *apiErr = [NSError errorWithDomain:@"SingBoxJB"
+			                                      code:httpResp.statusCode
+			                                  userInfo:@{NSLocalizedDescriptionKey: msg}];
+			dispatch_async(dispatch_get_main_queue(), ^{
+				completion(dict, apiErr);
+			});
+			return;
+		}
+
+		if (parseErr && data.length > 0) {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				completion(nil, parseErr);
+			});
+			return;
+		}
+
+		dispatch_async(dispatch_get_main_queue(), ^{
+			completion(dict, nil);
+		});
+	}];
+	[task resume];
+}
+
+- (SBStatusModel *)statusFromDict:(NSDictionary *)dict {
+	SBStatusModel *model = [[SBStatusModel alloc] init];
+	model.daemonOK = [dict[@"daemon_ok"] boolValue];
+	model.running = [dict[@"running"] boolValue];
+	model.pid = [dict[@"pid"] integerValue];
+	model.uptimeSec = [dict[@"uptime_sec"] longLongValue];
+	model.activeTunName = [dict[@"active_tun_name"] isKindOfClass:[NSString class]] ? dict[@"active_tun_name"] : @"";
+	model.externalVPNInterfaces = [dict[@"external_vpn_interfaces"] isKindOfClass:[NSArray class]] ? dict[@"external_vpn_interfaces"] : @[];
+	model.lastError = [dict[@"last_error"] isKindOfClass:[NSString class]] ? dict[@"last_error"] : @"";
+	model.configPath = [dict[@"config_path"] isKindOfClass:[NSString class]] ? dict[@"config_path"] : @"";
+	model.logPath = [dict[@"log_path"] isKindOfClass:[NSString class]] ? dict[@"log_path"] : @"";
+	return model;
+}
+
+- (void)fetchStatus:(void (^)(SBStatusModel * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/status" method:@"GET" jsonBody:nil timeout:3.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, error);
+			return;
+		}
+		completion([self statusFromDict:json], nil);
+	}];
+}
+
+- (void)startServiceWithCompletion:(void (^)(SBStatusModel * _Nullable, NSError * _Nullable))completion {
+	[self startServiceForce:NO completion:^(SBStatusModel * _Nullable status, NSArray<NSString *> * _Nullable conflictInterfaces, NSError * _Nullable error) {
+		completion(status, error);
+	}];
+}
+
+- (void)startServiceForce:(BOOL)force
+               completion:(void (^)(SBStatusModel * _Nullable, NSArray<NSString *> * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/start" method:@"POST" jsonBody:@{@"force": @(force)} timeout:15.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		SBStatusModel *status = [json[@"status"] isKindOfClass:[NSDictionary class]]
+			? [self statusFromDict:json[@"status"]]
+			: (json ? [self statusFromDict:json] : nil);
+		NSArray<NSString *> *conflicts = [json[@"interfaces"] isKindOfClass:[NSArray class]] ? json[@"interfaces"] : nil;
+		completion(status, conflicts, error);
+	}];
+}
+
+- (void)stopServiceWithCompletion:(void (^)(SBStatusModel * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/stop" method:@"POST" jsonBody:@{} timeout:15.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		SBStatusModel *status = json ? [self statusFromDict:json] : nil;
+		completion(status, error);
+	}];
+}
+
+- (void)fetchConfigWithCompletion:(void (^)(NSString * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/config" method:@"GET" jsonBody:nil timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, error);
+			return;
+		}
+		NSString *cfg = [json[@"config"] isKindOfClass:[NSString class]] ? json[@"config"] : @"";
+		completion(cfg, nil);
+	}];
+}
+
+- (void)saveConfig:(NSString *)configJSON completion:(void (^)(NSString * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/config" method:@"POST" jsonBody:@{@"config": configJSON ?: @""} timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, error);
+			return;
+		}
+		NSString *cfg = [json[@"config"] isKindOfClass:[NSString class]] ? json[@"config"] : @"";
+		completion(cfg, nil);
+	}];
+}
+
+- (void)resetConfigWithCompletion:(void (^)(NSString * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/config/reset" method:@"POST" jsonBody:@{} timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, error);
+			return;
+		}
+		NSString *cfg = [json[@"config"] isKindOfClass:[NSString class]] ? json[@"config"] : @"";
+		completion(cfg, nil);
+	}];
+}
+
+- (void)fetchLogsSince:(uint64_t)sinceSeq
+            completion:(void (^)(NSArray<SBLogEntryModel *> * _Nullable, uint64_t, BOOL, NSError * _Nullable))completion {
+	NSString *path = [NSString stringWithFormat:@"/api/logs?since=%llu&limit=400", sinceSeq];
+	[self requestPath:path method:@"GET" jsonBody:nil timeout:3.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, sinceSeq, NO, error);
+			return;
+		}
+		NSArray *rawEntries = [json[@"entries"] isKindOfClass:[NSArray class]] ? json[@"entries"] : @[];
+		NSMutableArray<SBLogEntryModel *> *entries = [NSMutableArray arrayWithCapacity:rawEntries.count];
+		for (id item in rawEntries) {
+			if (![item isKindOfClass:[NSDictionary class]]) {
+				continue;
+			}
+			NSDictionary *d = (NSDictionary *)item;
+			SBLogEntryModel *entry = [[SBLogEntryModel alloc] init];
+			entry.seq = [d[@"seq"] unsignedLongLongValue];
+			entry.timestamp = [d[@"timestamp"] isKindOfClass:[NSString class]] ? d[@"timestamp"] : @"";
+			entry.level = [d[@"level"] isKindOfClass:[NSString class]] ? d[@"level"] : @"info";
+			entry.message = [d[@"message"] isKindOfClass:[NSString class]] ? d[@"message"] : @"";
+			[entries addObject:entry];
+		}
+		uint64_t nextSeq = [json[@"next_seq"] unsignedLongLongValue];
+		BOOL truncated = [json[@"truncated"] boolValue];
+		completion(entries, nextSeq, truncated, nil);
+	}];
+}
+
+- (void)clearLogsWithCompletion:(void (^)(NSError * _Nullable))completion {
+	[self requestPath:@"/api/logs/clear" method:@"POST" jsonBody:@{} timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		completion(error);
+	}];
+}
+
+@end
