@@ -30,7 +30,7 @@ static const NSUInteger kMaxDisplayedLogEntries = 1200;
 
 - (void)viewDidLoad {
 	[super viewDidLoad];
-	self.title = @"SingBoxJB";
+	self.title = @"日志";
 	self.view.backgroundColor = [UIColor systemBackgroundColor];
 
 	_logEntries = [NSMutableArray array];
@@ -50,6 +50,17 @@ static const NSUInteger kMaxDisplayedLogEntries = 1200;
 
 	[self refreshAll];
 	[self startPolling];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+	[super viewWillAppear:animated];
+	[self refreshAll];
+	[self startPolling];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+	[super viewWillDisappear:animated];
+	[self stopPolling];
 }
 
 - (void)dealloc {

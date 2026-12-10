@@ -5,6 +5,7 @@ go 1.26.11
 require (
 	github.com/sagernet/sing v0.9.7-0.20261206004715-de294b3b5cc2
 	github.com/sagernet/sing-box v1.15.0-alpha.17
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (

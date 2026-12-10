@@ -60,7 +60,6 @@ func TestAPIStartStopWithoutTunPrivilege(t *testing.T) {
 
 	handler := NewAPIHandler(svc)
 
-	// 验证用纯 mixed 入站（无特权也能跑通）在宿主 Linux 环境下测试真实启动、日志采集与停止闭环
 	mixedOnly := `{
   "log": { "level": "info" },
   "inbounds": [
@@ -104,11 +103,99 @@ func TestAPIStartStopWithoutTunPrivilege(t *testing.T) {
 	}
 }
 
+func TestAPIImportSubscriptionAndSwitchNodes(t *testing.T) {
+	tmp := t.TempDir()
+	svc, err := NewService(filepath.Join(tmp, "db"), filepath.Join(tmp, "log"))
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	defer svc.Logs().Close()
+
+	// 本地模拟订阅服务器
+	subServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("naive+https://u:p@sub-naive.example.com:443#SubNaive\nvless://11111111-1111-1111-1111-111111111111@sub-vl.example.com:443?security=tls&sni=sub-vl.example.com#SubVLESS\n"))
+	}))
+	defer subServer.Close()
+
+	handler := NewAPIHandler(svc)
+
+	// 1. 单节点导入
+	impBody, _ := json.Marshal(map[string]string{
+		"content": "naive+https://alice:bob@single.example.com:443?sni=single.example.com#SingleNaive",
+	})
+	impRec := httptest.NewRecorder()
+	handler.ServeHTTP(impRec, httptest.NewRequest(http.MethodPost, "/api/nodes/import", bytes.NewReader(impBody)))
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("import failed (%d): %s", impRec.Code, impRec.Body.String())
+	}
+
+	// 2. 添加并拉取订阅
+	subBody, _ := json.Marshal(map[string]any{
+		"name":      "TestSub",
+		"url":       subServer.URL,
+		"fetch_now": true,
+	})
+	subRec := httptest.NewRecorder()
+	handler.ServeHTTP(subRec, httptest.NewRequest(http.MethodPost, "/api/subscriptions/save", bytes.NewReader(subBody)))
+	if subRec.Code != http.StatusOK {
+		t.Fatalf("save subscription failed (%d): %s", subRec.Code, subRec.Body.String())
+	}
+	var subResp struct {
+		State ProfileState `json:"state"`
+	}
+	if err := json.Unmarshal(subRec.Body.Bytes(), &subResp); err != nil {
+		t.Fatalf("decode subResp failed: %v", err)
+	}
+	if len(subResp.State.Nodes) != 3 {
+		t.Fatalf("expected 3 total nodes (1 manual + 2 sub), got %d", len(subResp.State.Nodes))
+	}
+
+	// 3. 切换选中节点与代理模式
+	selBody, _ := json.Marshal(map[string]any{
+		"mode":    ModeGlobal,
+		"node_id": subResp.State.Nodes[1].ID,
+	})
+	selRec := httptest.NewRecorder()
+	handler.ServeHTTP(selRec, httptest.NewRequest(http.MethodPost, "/api/selection", bytes.NewReader(selBody)))
+	if selRec.Code != http.StatusOK {
+		t.Fatalf("selection failed (%d): %s", selRec.Code, selRec.Body.String())
+	}
+
+	cfg, err := svc.ReadConfig()
+	if err != nil || !strings.Contains(cfg, "sub-naive.example.com") {
+		t.Fatalf("expected generated config to include selected sub node, got err=%v cfg=%s", err, cfg)
+	}
+}
+
 func TestIsTunnelInterfaceName(t *testing.T) {
 	if !isTunnelInterfaceName("utun5") || !isTunnelInterfaceName("ppp0") {
 		t.Fatalf("expected utun5/ppp0 to be recognized as tunnel interfaces")
 	}
 	if isTunnelInterfaceName("en0") || isTunnelInterfaceName("pdp_ip0") {
 		t.Fatalf("did not expect en0/pdp_ip0 to be treated as tunnel interfaces")
+	}
+}
+
+func TestExtractTunDNSIPAndDualStackConfig(t *testing.T) {
+	tmp := t.TempDir()
+	svc, err := NewService(filepath.Join(tmp, "db"), filepath.Join(tmp, "log"))
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	defer svc.Logs().Close()
+
+	cfg, err := svc.ReadConfig()
+	if err != nil {
+		t.Fatalf("ReadConfig failed: %v", err)
+	}
+	_, opts, err := svc.parseAndFormatConfig([]byte(cfg))
+	if err != nil {
+		t.Fatalf("parseAndFormatConfig failed: %v", err)
+	}
+	if got := extractTunDNSIP(opts); got != "172.19.0.2" {
+		t.Fatalf("expected extractTunDNSIP=172.19.0.2, got %q", got)
+	}
+	if !strings.Contains(cfg, "fdfe:dcba:9876::1/126") {
+		t.Fatalf("expected IPv6 tun address in default config")
 	}
 }

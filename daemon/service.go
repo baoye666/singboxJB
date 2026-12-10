@@ -41,7 +41,7 @@ func (e *ExternalVPNConflictError) Error() string {
 	return "external system VPN is active on " + strings.Join(e.Interfaces, ", ")
 }
 
-// DefaultConfigJSON 提供开箱即用的 Rootless utun 基础骨架配置（采用 sing-tun 原生栈以降低内存占用）。
+// DefaultConfigJSON 提供开箱即用的 Rootless utun 基础骨架配置（双栈路由防止 IPv6 流量绕过）。
 const DefaultConfigJSON = `{
   "log": {
     "level": "info",
@@ -55,14 +55,16 @@ const DefaultConfigJSON = `{
         "server": "223.5.5.5"
       }
     ],
-    "final": "local"
+    "final": "local",
+    "strategy": "ipv4_only"
   },
   "inbounds": [
     {
       "type": "tun",
       "tag": "tun-in",
       "address": [
-        "172.19.0.1/30"
+        "172.19.0.1/30",
+        "fdfe:dcba:9876::1/126"
       ],
       "mtu": 1500,
       "auto_route": true,
@@ -71,7 +73,10 @@ const DefaultConfigJSON = `{
         "127.0.0.0/8",
         "169.254.0.0/16",
         "224.0.0.0/4",
-        "255.255.255.255/32"
+        "255.255.255.255/32",
+        "::1/128",
+        "fe80::/10",
+        "ff00::/8"
       ]
     },
     {
@@ -260,18 +265,24 @@ type StatusSnapshot struct {
 	UptimeSec             int64    `json:"uptime_sec"`
 	ActiveTunName         string   `json:"active_tun_name"`
 	ExternalVPNInterfaces []string `json:"external_vpn_interfaces"`
+	Mode                  string   `json:"mode"`
+	SelectedNodeID        string   `json:"selected_node_id"`
+	SelectedNodeName      string   `json:"selected_node_name"`
+	SelectedNodeType      string   `json:"selected_node_type"`
 	LastError             string   `json:"last_error"`
 	ConfigPath            string   `json:"config_path"`
 	LogPath               string   `json:"log_path"`
 }
 
-// Service 管理 sing-box 内核生命周期与配置持久化。
+// Service 管理 sing-box 内核生命周期、节点/订阅状态与配置持久化。
 type Service struct {
 	mu         sync.Mutex
 	dataDir    string
 	configPath string
 	logPath    string
 	logs       *LogStore
+	profiles   *ProfileStore
+	dnsMgr     *SystemDNSManager
 
 	running       bool
 	instance      *box.Box
@@ -281,7 +292,7 @@ type Service struct {
 	lastError     string
 }
 
-// NewService 初始化服务目录、日志存储与默认配置。
+// NewService 初始化服务目录、日志存储、节点库与默认配置。
 func NewService(dataDir, logDir string) (*Service, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, err
@@ -291,12 +302,22 @@ func NewService(dataDir, logDir string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	profiles, err := NewProfileStore(dataDir)
+	if err != nil {
+		logs.Close()
+		return nil, err
+	}
+
+	dnsMgr := NewSystemDNSManager(dataDir, logs)
+	dnsMgr.RecoverIfNeeded()
 
 	svc := &Service{
 		dataDir:    dataDir,
 		configPath: filepath.Join(dataDir, "config.json"),
 		logPath:    logPath,
 		logs:       logs,
+		profiles:   profiles,
+		dnsMgr:     dnsMgr,
 	}
 	if _, err := svc.EnsureConfig(); err != nil {
 		logs.AppendSystem("warn", "init default config warning: "+err.Error())
@@ -307,6 +328,18 @@ func NewService(dataDir, logDir string) (*Service, error) {
 // Logs 返回日志存储实例。
 func (s *Service) Logs() *LogStore {
 	return s.logs
+}
+
+// Profiles 返回节点与订阅存储实例。
+func (s *Service) Profiles() *ProfileStore {
+	return s.profiles
+}
+
+// IsRunning 返回当前内核是否在运行。
+func (s *Service) IsRunning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
 }
 
 func newBoxContext() context.Context {
@@ -332,8 +365,17 @@ func (s *Service) EnsureConfig() ([]byte, error) {
 	return []byte(DefaultConfigJSON), nil
 }
 
-// ReadConfig 返回当前 config.json 内容。
+// ReadConfig 返回当前 config.json 内容（非 custom 模式优先同步最新节点生成的配置）。
 func (s *Service) ReadConfig() (string, error) {
+	mode, node := s.profiles.SelectedNode()
+	if mode != ModeCustom && (mode == ModeDirect || node != nil) {
+		if raw, err := BuildConfigJSON(mode, node); err == nil {
+			s.mu.Lock()
+			_ = os.WriteFile(s.configPath, raw, 0o644)
+			s.mu.Unlock()
+			return string(raw), nil
+		}
+	}
 	content, err := s.EnsureConfig()
 	if err != nil {
 		return "", err
@@ -341,26 +383,105 @@ func (s *Service) ReadConfig() (string, error) {
 	return string(content), nil
 }
 
-// SaveConfig 校验并格式化保存配置 JSON。
+// SaveConfig 校验并格式化保存自定义配置 JSON（若 markCustom 为 true 则切换到 custom 模式）。
 func (s *Service) SaveConfig(raw string) (string, error) {
+	return s.saveConfigInternal(raw, true)
+}
+
+func (s *Service) saveConfigInternal(raw string, markCustom bool) (string, error) {
 	formatted, _, err := s.parseAndFormatConfig([]byte(raw))
 	if err != nil {
 		return "", err
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if err := os.WriteFile(s.configPath, formatted, 0o644); err != nil {
+		s.mu.Unlock()
 		return "", err
+	}
+	s.mu.Unlock()
+
+	if markCustom {
+		_, _ = s.profiles.SetSelection(ModeCustom, "")
 	}
 	s.logs.AppendSystem("info", "configuration saved")
 	return string(formatted), nil
 }
 
-// ResetConfig 将配置文件恢复为默认 utun 骨架配置。
+// ResetConfig 将配置文件恢复为默认 utun 骨架配置（直连模式）。
 func (s *Service) ResetConfig() (string, error) {
-	return s.SaveConfig(DefaultConfigJSON)
+	saved, err := s.saveConfigInternal(DefaultConfigJSON, false)
+	if err != nil {
+		return "", err
+	}
+	_, _ = s.profiles.SetSelection(ModeDirect, "")
+	return saved, nil
+}
+
+// ValidateNodes 对解析出的节点列表逐一校验生成的 sing-box 配置是否合法，过滤或报出具体原因。
+func (s *Service) ValidateNodes(nodes []Node) ([]Node, error) {
+	valid := make([]Node, 0, len(nodes))
+	var firstErr error
+	for _, n := range nodes {
+		cfg, err := BuildConfigJSON(ModeRule, &n)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if _, _, err := s.parseAndFormatConfig(cfg); err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("node %s invalid: %w", n.Name, err)
+			}
+			continue
+		}
+		valid = append(valid, n)
+	}
+	if len(valid) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return valid, nil
+}
+
+// ApplySelection 更新代理模式/选中节点，生成配置，并在运行时按需热切换。
+func (s *Service) ApplySelection(mode, nodeID string, restartIfRunning bool) (ProfileState, StatusSnapshot, error) {
+	state, err := s.profiles.SetSelection(mode, nodeID)
+	if err != nil {
+		return ProfileState{}, s.Status(), err
+	}
+
+	curMode, curNode := s.profiles.SelectedNode()
+	if curMode != ModeCustom {
+		generated, err := BuildConfigJSON(curMode, curNode)
+		if err != nil {
+			return state, s.Status(), err
+		}
+		if _, _, err := s.parseAndFormatConfig(generated); err != nil {
+			return state, s.Status(), err
+		}
+		s.mu.Lock()
+		err = os.WriteFile(s.configPath, generated, 0o644)
+		s.mu.Unlock()
+		if err != nil {
+			return state, s.Status(), err
+		}
+		if curNode != nil {
+			s.logs.AppendSystem("info", fmt.Sprintf("active profile updated: mode=%s node=%s (%s)", curMode, curNode.Name, curNode.Type))
+		} else {
+			s.logs.AppendSystem("info", fmt.Sprintf("active profile updated: mode=%s", curMode))
+		}
+	}
+
+	if restartIfRunning && s.IsRunning() {
+		if err := s.Stop(); err != nil {
+			return state, s.Status(), err
+		}
+		status, err := s.Start("", true)
+		return s.profiles.Snapshot(), status, err
+	}
+
+	return s.profiles.Snapshot(), s.Status(), nil
 }
 
 func (s *Service) parseAndFormatConfig(raw []byte) ([]byte, option.Options, error) {
@@ -399,6 +520,15 @@ func (s *Service) Status() StatusSnapshot {
 	if extVPN == nil {
 		extVPN = []string{}
 	}
+
+	mode, node := s.profiles.SelectedNode()
+	var nodeID, nodeName, nodeType string
+	if node != nil {
+		nodeID = node.ID
+		nodeName = node.Name
+		nodeType = node.Type
+	}
+
 	return StatusSnapshot{
 		DaemonOK:              true,
 		Running:               running,
@@ -406,6 +536,10 @@ func (s *Service) Status() StatusSnapshot {
 		UptimeSec:             uptime,
 		ActiveTunName:         ownTun,
 		ExternalVPNInterfaces: extVPN,
+		Mode:                  mode,
+		SelectedNodeID:        nodeID,
+		SelectedNodeName:      nodeName,
+		SelectedNodeType:      nodeType,
 		LastError:             lastErr,
 		ConfigPath:            s.configPath,
 		LogPath:               s.logPath,
@@ -414,17 +548,39 @@ func (s *Service) Status() StatusSnapshot {
 
 // Start 读取（或可选保存并）启动 sing-box 内核；若检测到外部系统 VPN 且未指定 force，则拒绝启动。
 func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, error) {
-	if strings.TrimSpace(optionalConfig) != "" {
-		if _, err := s.SaveConfig(optionalConfig); err != nil {
-			s.setLastError(err.Error())
-			return s.Status(), err
-		}
-	}
+	var raw []byte
+	var err error
 
-	raw, err := s.EnsureConfig()
-	if err != nil {
-		s.setLastError(err.Error())
-		return s.Status(), err
+	if strings.TrimSpace(optionalConfig) != "" {
+		saved, saveErr := s.saveConfigInternal(optionalConfig, true)
+		if saveErr != nil {
+			s.setLastError(saveErr.Error())
+			return s.Status(), saveErr
+		}
+		raw = []byte(saved)
+	} else {
+		mode, node := s.profiles.SelectedNode()
+		if mode != ModeCustom {
+			generated, genErr := BuildConfigJSON(mode, node)
+			if genErr != nil {
+				s.setLastError(genErr.Error())
+				return s.Status(), genErr
+			}
+			s.mu.Lock()
+			writeErr := os.WriteFile(s.configPath, generated, 0o644)
+			s.mu.Unlock()
+			if writeErr != nil {
+				s.setLastError(writeErr.Error())
+				return s.Status(), writeErr
+			}
+			raw = generated
+		} else {
+			raw, err = s.EnsureConfig()
+			if err != nil {
+				s.setLastError(err.Error())
+				return s.Status(), err
+			}
+		}
 	}
 
 	_, options, err := s.parseAndFormatConfig(raw)
@@ -497,6 +653,12 @@ func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, erro
 	s.lastError = ""
 	s.mu.Unlock()
 
+	if hasTunInbound {
+		if dnsErr := s.dnsMgr.Apply(extractTunDNSIP(options)); dnsErr != nil {
+			s.logs.AppendSystem("warn", "system DNS redirect warning: "+dnsErr.Error())
+		}
+	}
+
 	if ownTun != "" {
 		s.logs.AppendSystem("info", "sing-box core started (interface="+ownTun+")")
 	} else {
@@ -505,7 +667,7 @@ func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, erro
 	return s.Status(), nil
 }
 
-// Stop 关闭正在运行的 sing-box 实例并回收 utun 路由。
+// Stop 关闭正在运行的 sing-box 实例并回收 utun 路由及系统 DNS。
 func (s *Service) Stop() error {
 	s.mu.Lock()
 	if !s.running {
@@ -521,6 +683,7 @@ func (s *Service) Stop() error {
 	s.activeTunName = ""
 	s.mu.Unlock()
 
+	s.dnsMgr.Restore()
 	s.logs.AppendSystem("info", "stopping sing-box core...")
 	if cancel != nil {
 		cancel()
@@ -559,6 +722,26 @@ func extractTunPrefixes(options option.Options) (bool, []netip.Prefix) {
 		}
 	}
 	return hasTun, prefixes
+}
+
+func extractTunDNSIP(options option.Options) string {
+	for _, inbound := range options.Inbounds {
+		if inbound.Type != C.TypeTun {
+			continue
+		}
+		tunOpts, ok := inbound.Options.(*option.TunInboundOptions)
+		if !ok || tunOpts == nil {
+			continue
+		}
+		for _, list := range [][]netip.Prefix{tunOpts.Address, tunOpts.Inet4Address} {
+			for _, p := range list {
+				if p.Addr().Is4() && p.Bits() <= 30 {
+					return p.Addr().Next().String()
+				}
+			}
+		}
+	}
+	return "172.19.0.2"
 }
 
 func minInt(a, b int) int {

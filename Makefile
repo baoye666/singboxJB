@@ -8,9 +8,12 @@ APPLICATION_NAME = SingBoxJB
 
 SingBoxJB_FILES = \
 	app/main.m \
+	app/SBModels.m \
 	app/SBAppDelegate.m \
 	app/SBDaemonClient.m \
 	app/SBVPNDetector.m \
+	app/SBNodesViewController.m \
+	app/SBSubscriptionsViewController.m \
 	app/SBConfigViewController.m \
 	app/SBMainViewController.m
 

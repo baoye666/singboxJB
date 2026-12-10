@@ -1,32 +1,13 @@
 #import <Foundation/Foundation.h>
+#import "SBModels.h"
 
 NS_ASSUME_NONNULL_BEGIN
-
-@interface SBStatusModel : NSObject
-@property (nonatomic, assign) BOOL daemonOK;
-@property (nonatomic, assign) BOOL running;
-@property (nonatomic, assign) NSInteger pid;
-@property (nonatomic, assign) int64_t uptimeSec;
-@property (nonatomic, copy) NSString *activeTunName;
-@property (nonatomic, copy) NSArray<NSString *> *externalVPNInterfaces;
-@property (nonatomic, copy) NSString *lastError;
-@property (nonatomic, copy) NSString *configPath;
-@property (nonatomic, copy) NSString *logPath;
-@end
-
-@interface SBLogEntryModel : NSObject
-@property (nonatomic, assign) uint64_t seq;
-@property (nonatomic, copy) NSString *timestamp;
-@property (nonatomic, copy) NSString *level;
-@property (nonatomic, copy) NSString *message;
-@end
 
 @interface SBDaemonClient : NSObject
 
 + (instancetype)sharedClient;
 
 - (void)fetchStatus:(void (^)(SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
-- (void)startServiceWithCompletion:(void (^)(SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
 - (void)startServiceForce:(BOOL)force
                completion:(void (^)(SBStatusModel * _Nullable status, NSArray<NSString *> * _Nullable conflictInterfaces, NSError * _Nullable error))completion;
 - (void)stopServiceWithCompletion:(void (^)(SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
@@ -38,6 +19,28 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)fetchLogsSince:(uint64_t)sinceSeq
             completion:(void (^)(NSArray<SBLogEntryModel *> * _Nullable entries, uint64_t nextSeq, BOOL truncated, NSError * _Nullable error))completion;
 - (void)clearLogsWithCompletion:(void (^)(NSError * _Nullable error))completion;
+
+- (void)fetchProfilesWithCompletion:(void (^)(SBProfileStateModel * _Nullable state, SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
+- (void)importNodesContent:(NSString *)content
+                completion:(void (^)(NSInteger addedCount, SBProfileStateModel * _Nullable state, NSError * _Nullable error))completion;
+- (void)deleteNodeWithID:(NSString *)nodeID
+              completion:(void (^)(SBProfileStateModel * _Nullable state, NSError * _Nullable error))completion;
+- (void)selectMode:(NSString * _Nullable)mode
+            nodeID:(NSString * _Nullable)nodeID
+  restartIfRunning:(BOOL)restart
+        completion:(void (^)(SBProfileStateModel * _Nullable state, SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
+- (void)pingNodes:(NSArray<NSString *> * _Nullable)nodeIDs
+       completion:(void (^)(SBProfileStateModel * _Nullable state, NSError * _Nullable error))completion;
+
+- (void)saveSubscriptionID:(NSString * _Nullable)subID
+                      name:(NSString *)name
+                       url:(NSString *)url
+                  fetchNow:(BOOL)fetchNow
+                completion:(void (^)(SBSubscriptionModel * _Nullable sub, SBProfileStateModel * _Nullable state, NSString * _Nullable warning, NSError * _Nullable error))completion;
+- (void)updateSubscriptionID:(NSString * _Nullable)subID
+                  completion:(void (^)(SBProfileStateModel * _Nullable state, NSString * _Nullable warning, NSError * _Nullable error))completion;
+- (void)deleteSubscriptionID:(NSString *)subID
+                  completion:(void (^)(SBProfileStateModel * _Nullable state, NSError * _Nullable error))completion;
 
 @end
 

@@ -9,3 +9,6 @@ layout/usr/
 # Editor / OS clutter
 .DS_Store
 Thumbs.db
+
+# Runtime databases
+*.db

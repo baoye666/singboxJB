@@ -3,12 +3,14 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
-// NewAPIHandler 构建本地控制 HTTP 路由。
+// NewAPIHandler 构建本地控制与节点/订阅管理 HTTP 路由。
 func NewAPIHandler(svc *Service) http.Handler {
 	mux := http.NewServeMux()
 
@@ -40,8 +42,9 @@ func NewAPIHandler(svc *Service) http.Handler {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{
+		writeJSON(w, http.StatusOK, map[string]any{
 			"config": saved,
+			"status": svc.Status(),
 		})
 	})
 
@@ -51,8 +54,9 @@ func NewAPIHandler(svc *Service) http.Handler {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{
+		writeJSON(w, http.StatusOK, map[string]any{
 			"config": saved,
+			"status": svc.Status(),
 		})
 	})
 
@@ -112,7 +116,267 @@ func NewAPIHandler(svc *Service) http.Handler {
 		})
 	})
 
+	// 节点与订阅管理 API
+	mux.HandleFunc("GET /api/profiles", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"state":  svc.Profiles().Snapshot(),
+			"status": svc.Status(),
+		})
+	})
+
+	mux.HandleFunc("POST /api/nodes/import", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Content string `json:"content"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		parsed, err := ParseImportContent(req.Content)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		valid, err := svc.ValidateNodes(parsed)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		added, state, err := svc.Profiles().AddManualNodes(valid)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		svc.Logs().AppendSystem("info", fmt.Sprintf("imported %d manual node(s)", len(added)))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"added_count": len(added),
+			"added":       added,
+			"state":       state,
+			"status":      svc.Status(),
+		})
+	})
+
+	mux.HandleFunc("POST /api/nodes/delete", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		state, err := svc.Profiles().DeleteNode(req.ID)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"state":  state,
+			"status": svc.Status(),
+		})
+	})
+
+	mux.HandleFunc("POST /api/selection", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Mode             string `json:"mode"`
+			NodeID           string `json:"node_id"`
+			RestartIfRunning bool   `json:"restart_if_running"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		state, status, err := svc.ApplySelection(req.Mode, req.NodeID, req.RestartIfRunning)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error":  err.Error(),
+				"state":  state,
+				"status": status,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"state":  state,
+			"status": status,
+		})
+	})
+
+	mux.HandleFunc("POST /api/nodes/ping", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			NodeIDs []string `json:"node_ids"`
+		}
+		if r.Body != nil {
+			_ = decodeJSONBody(r, &req)
+		}
+		snapshot := svc.Profiles().Snapshot()
+		targets := snapshot.Nodes
+		if len(req.NodeIDs) > 0 {
+			wanted := make(map[string]struct{}, len(req.NodeIDs))
+			for _, id := range req.NodeIDs {
+				wanted[id] = struct{}{}
+			}
+			filtered := make([]Node, 0, len(req.NodeIDs))
+			for _, n := range snapshot.Nodes {
+				if _, ok := wanted[n.ID]; ok {
+					filtered = append(filtered, n)
+				}
+			}
+			targets = filtered
+		}
+		results := MeasureNodesLatency(r.Context(), targets)
+		updated := svc.Profiles().UpdateLatencies(results)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"results": results,
+			"state":   updated,
+		})
+	})
+
+	mux.HandleFunc("POST /api/subscriptions/save", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			URL      string `json:"url"`
+			FetchNow bool   `json:"fetch_now"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		req.Name = strings.TrimSpace(req.Name)
+		req.URL = strings.TrimSpace(req.URL)
+		if req.Name == "" || req.URL == "" {
+			writeError(w, http.StatusBadRequest, errors.New("订阅名称和链接不能为空"))
+			return
+		}
+		sub, state, err := svc.Profiles().UpsertSubscription(req.ID, req.Name, req.URL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		var fetchWarning string
+		if req.FetchNow {
+			if updatedSub, newState, fetchErr := updateSingleSubscription(r, svc, sub); fetchErr != nil {
+				fetchWarning = fetchErr.Error()
+				state = svc.Profiles().Snapshot()
+			} else {
+				sub = updatedSub
+				state = newState
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"subscription":  sub,
+			"state":         state,
+			"status":        svc.Status(),
+			"fetch_warning": fetchWarning,
+		})
+	})
+
+	mux.HandleFunc("POST /api/subscriptions/update", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if r.Body != nil {
+			_ = decodeJSONBody(r, &req)
+		}
+		if req.ID != "" {
+			sub, err := svc.Profiles().GetSubscription(req.ID)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			updatedSub, state, err := updateSingleSubscription(r, svc, sub)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"subscription": updatedSub,
+				"state":        state,
+				"status":       svc.Status(),
+			})
+			return
+		}
+
+		// 更新全部订阅
+		snapshot := svc.Profiles().Snapshot()
+		if len(snapshot.Subscriptions) == 0 {
+			writeError(w, http.StatusBadRequest, errors.New("暂无可更新的订阅"))
+			return
+		}
+		var updatedCount int
+		var firstErr error
+		for _, sub := range snapshot.Subscriptions {
+			if _, _, err := updateSingleSubscription(r, svc, sub); err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("%s: %w", sub.Name, err)
+				}
+			} else {
+				updatedCount++
+			}
+		}
+		finalState := svc.Profiles().Snapshot()
+		if updatedCount == 0 && firstErr != nil {
+			writeError(w, http.StatusBadRequest, firstErr)
+			return
+		}
+		var warning string
+		if firstErr != nil {
+			warning = firstErr.Error()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"updated_count": updatedCount,
+			"warning":       warning,
+			"state":         finalState,
+			"status":        svc.Status(),
+		})
+	})
+
+	mux.HandleFunc("POST /api/subscriptions/delete", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		state, err := svc.Profiles().DeleteSubscription(req.ID)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"state":  state,
+			"status": svc.Status(),
+		})
+	})
+
 	return mux
+}
+
+func updateSingleSubscription(r *http.Request, svc *Service, sub Subscription) (Subscription, ProfileState, error) {
+	body, err := FetchSubscriptionContent(r.Context(), sub.URL, svc.IsRunning())
+	if err != nil {
+		svc.Profiles().MarkSubscriptionError(sub.ID, err.Error())
+		svc.Logs().AppendSystem("error", fmt.Sprintf("subscription %s fetch failed: %v", sub.Name, err))
+		return Subscription{}, ProfileState{}, err
+	}
+	parsed, err := ParseImportContent(body)
+	if err != nil {
+		svc.Profiles().MarkSubscriptionError(sub.ID, err.Error())
+		svc.Logs().AppendSystem("error", fmt.Sprintf("subscription %s parse failed: %v", sub.Name, err))
+		return Subscription{}, ProfileState{}, err
+	}
+	valid, err := svc.ValidateNodes(parsed)
+	if err != nil {
+		svc.Profiles().MarkSubscriptionError(sub.ID, err.Error())
+		svc.Logs().AppendSystem("error", fmt.Sprintf("subscription %s validation failed: %v", sub.Name, err))
+		return Subscription{}, ProfileState{}, err
+	}
+	updatedSub, state, err := svc.Profiles().ReplaceSubscriptionNodes(sub.ID, valid)
+	if err != nil {
+		return Subscription{}, ProfileState{}, err
+	}
+	svc.Logs().AppendSystem("info", fmt.Sprintf("subscription %s updated (%d nodes)", sub.Name, len(valid)))
+	return updatedSub, state, nil
 }
 
 func decodeJSONBody(r *http.Request, dst any) error {

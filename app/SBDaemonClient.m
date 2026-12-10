@@ -2,12 +2,6 @@
 
 static NSString *const kDaemonBaseURL = @"http://127.0.0.1:19099";
 
-@implementation SBStatusModel
-@end
-
-@implementation SBLogEntryModel
-@end
-
 @interface SBDaemonClient ()
 @property (nonatomic, strong) NSURLSession *session;
 @end
@@ -27,8 +21,8 @@ static NSString *const kDaemonBaseURL = @"http://127.0.0.1:19099";
 	self = [super init];
 	if (self) {
 		NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-		cfg.timeoutIntervalForRequest = 10.0;
-		cfg.timeoutIntervalForResource = 15.0;
+		cfg.timeoutIntervalForRequest = 20.0;
+		cfg.timeoutIntervalForResource = 30.0;
 		_session = [NSURLSession sessionWithConfiguration:cfg];
 	}
 	return self;
@@ -112,6 +106,10 @@ static NSString *const kDaemonBaseURL = @"http://127.0.0.1:19099";
 	model.uptimeSec = [dict[@"uptime_sec"] longLongValue];
 	model.activeTunName = [dict[@"active_tun_name"] isKindOfClass:[NSString class]] ? dict[@"active_tun_name"] : @"";
 	model.externalVPNInterfaces = [dict[@"external_vpn_interfaces"] isKindOfClass:[NSArray class]] ? dict[@"external_vpn_interfaces"] : @[];
+	model.mode = [dict[@"mode"] isKindOfClass:[NSString class]] ? dict[@"mode"] : @"direct";
+	model.selectedNodeID = [dict[@"selected_node_id"] isKindOfClass:[NSString class]] ? dict[@"selected_node_id"] : @"";
+	model.selectedNodeName = [dict[@"selected_node_name"] isKindOfClass:[NSString class]] ? dict[@"selected_node_name"] : @"";
+	model.selectedNodeType = [dict[@"selected_node_type"] isKindOfClass:[NSString class]] ? dict[@"selected_node_type"] : @"";
 	model.lastError = [dict[@"last_error"] isKindOfClass:[NSString class]] ? dict[@"last_error"] : @"";
 	model.configPath = [dict[@"config_path"] isKindOfClass:[NSString class]] ? dict[@"config_path"] : @"";
 	model.logPath = [dict[@"log_path"] isKindOfClass:[NSString class]] ? dict[@"log_path"] : @"";
@@ -125,12 +123,6 @@ static NSString *const kDaemonBaseURL = @"http://127.0.0.1:19099";
 			return;
 		}
 		completion([self statusFromDict:json], nil);
-	}];
-}
-
-- (void)startServiceWithCompletion:(void (^)(SBStatusModel * _Nullable, NSError * _Nullable))completion {
-	[self startServiceForce:NO completion:^(SBStatusModel * _Nullable status, NSArray<NSString *> * _Nullable conflictInterfaces, NSError * _Nullable error) {
-		completion(status, error);
 	}];
 }
 
@@ -216,6 +208,104 @@ static NSString *const kDaemonBaseURL = @"http://127.0.0.1:19099";
 - (void)clearLogsWithCompletion:(void (^)(NSError * _Nullable))completion {
 	[self requestPath:@"/api/logs/clear" method:@"POST" jsonBody:@{} timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
 		completion(error);
+	}];
+}
+
+- (void)fetchProfilesWithCompletion:(void (^)(SBProfileStateModel * _Nullable, SBStatusModel * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/profiles" method:@"GET" jsonBody:nil timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, nil, error);
+			return;
+		}
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		SBStatusModel *status = [json[@"status"] isKindOfClass:[NSDictionary class]] ? [self statusFromDict:json[@"status"]] : nil;
+		completion(state, status, nil);
+	}];
+}
+
+- (void)importNodesContent:(NSString *)content
+                completion:(void (^)(NSInteger, SBProfileStateModel * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/nodes/import" method:@"POST" jsonBody:@{@"content": content ?: @""} timeout:10.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(0, nil, error);
+			return;
+		}
+		NSInteger addedCount = [json[@"added_count"] integerValue];
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		completion(addedCount, state, nil);
+	}];
+}
+
+- (void)deleteNodeWithID:(NSString *)nodeID
+              completion:(void (^)(SBProfileStateModel * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/nodes/delete" method:@"POST" jsonBody:@{@"id": nodeID ?: @""} timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		completion(state, error);
+	}];
+}
+
+- (void)selectMode:(NSString * _Nullable)mode
+            nodeID:(NSString * _Nullable)nodeID
+  restartIfRunning:(BOOL)restart
+        completion:(void (^)(SBProfileStateModel * _Nullable, SBStatusModel * _Nullable, NSError * _Nullable))completion {
+	NSMutableDictionary *body = [NSMutableDictionary dictionary];
+	if (mode.length > 0) {
+		body[@"mode"] = mode;
+	}
+	if (nodeID.length > 0) {
+		body[@"node_id"] = nodeID;
+	}
+	body[@"restart_if_running"] = @(restart);
+	[self requestPath:@"/api/selection" method:@"POST" jsonBody:body timeout:15.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		SBStatusModel *status = [json[@"status"] isKindOfClass:[NSDictionary class]] ? [self statusFromDict:json[@"status"]] : nil;
+		completion(state, status, error);
+	}];
+}
+
+- (void)pingNodes:(NSArray<NSString *> * _Nullable)nodeIDs
+       completion:(void (^)(SBProfileStateModel * _Nullable, NSError * _Nullable))completion {
+	NSDictionary *body = nodeIDs ? @{@"node_ids": nodeIDs} : @{};
+	[self requestPath:@"/api/nodes/ping" method:@"POST" jsonBody:body timeout:25.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		completion(state, error);
+	}];
+}
+
+- (void)saveSubscriptionID:(NSString * _Nullable)subID
+                      name:(NSString *)name
+                       url:(NSString *)url
+                  fetchNow:(BOOL)fetchNow
+                completion:(void (^)(SBSubscriptionModel * _Nullable, SBProfileStateModel * _Nullable, NSString * _Nullable, NSError * _Nullable))completion {
+	NSDictionary *body = @{
+		@"id": subID ?: @"",
+		@"name": name ?: @"",
+		@"url": url ?: @"",
+		@"fetch_now": @(fetchNow),
+	};
+	[self requestPath:@"/api/subscriptions/save" method:@"POST" jsonBody:body timeout:25.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		SBSubscriptionModel *sub = [json[@"subscription"] isKindOfClass:[NSDictionary class]] ? [SBSubscriptionModel fromDictionary:json[@"subscription"]] : nil;
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		NSString *warn = [json[@"fetch_warning"] isKindOfClass:[NSString class]] && ((NSString *)json[@"fetch_warning"]).length > 0 ? json[@"fetch_warning"] : nil;
+		completion(sub, state, warn, error);
+	}];
+}
+
+- (void)updateSubscriptionID:(NSString * _Nullable)subID
+                  completion:(void (^)(SBProfileStateModel * _Nullable, NSString * _Nullable, NSError * _Nullable))completion {
+	NSDictionary *body = @{@"id": subID ?: @""};
+	[self requestPath:@"/api/subscriptions/update" method:@"POST" jsonBody:body timeout:25.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		NSString *warn = [json[@"warning"] isKindOfClass:[NSString class]] && ((NSString *)json[@"warning"]).length > 0 ? json[@"warning"] : nil;
+		completion(state, warn, error);
+	}];
+}
+
+- (void)deleteSubscriptionID:(NSString *)subID
+                  completion:(void (^)(SBProfileStateModel * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/subscriptions/delete" method:@"POST" jsonBody:@{@"id": subID ?: @""} timeout:10.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		completion(state, error);
 	}];
 }
 

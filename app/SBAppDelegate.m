@@ -1,14 +1,34 @@
 #import "SBAppDelegate.h"
+#import "SBNodesViewController.h"
+#import "SBSubscriptionsViewController.h"
 #import "SBMainViewController.h"
 
 @implementation SBAppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
 	self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-	SBMainViewController *rootVC = [[SBMainViewController alloc] init];
-	UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:rootVC];
-	nav.navigationBar.prefersLargeTitles = NO;
-	self.window.rootViewController = nav;
+
+	SBNodesViewController *nodesVC = [[SBNodesViewController alloc] init];
+	UINavigationController *nodesNav = [[UINavigationController alloc] initWithRootViewController:nodesVC];
+	nodesNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"节点"
+	                                                     image:[UIImage systemImageNamed:@"globe"]
+	                                                       tag:0];
+
+	SBSubscriptionsViewController *subsVC = [[SBSubscriptionsViewController alloc] init];
+	UINavigationController *subsNav = [[UINavigationController alloc] initWithRootViewController:subsVC];
+	subsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"订阅"
+	                                                    image:[UIImage systemImageNamed:@"tray.full"]
+	                                                      tag:1];
+
+	SBMainViewController *logsVC = [[SBMainViewController alloc] init];
+	UINavigationController *logsNav = [[UINavigationController alloc] initWithRootViewController:logsVC];
+	logsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"日志"
+	                                                    image:[UIImage systemImageNamed:@"terminal"]
+	                                                      tag:2];
+
+	UITabBarController *tabBar = [[UITabBarController alloc] init];
+	tabBar.viewControllers = @[nodesNav, subsNav, logsNav];
+	self.window.rootViewController = tabBar;
 	[self.window makeKeyAndVisible];
 	return YES;
 }
