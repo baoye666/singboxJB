@@ -349,6 +349,101 @@ func NewAPIHandler(svc *Service) http.Handler {
 		})
 	})
 
+	// 扫码内容智能识别（区分节点链接与订阅链接）
+	mux.HandleFunc("POST /api/import/inspect", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Content string `json:"content"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		res, err := InspectScanContent(req.Content)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if len(res.Nodes) > 0 {
+			if valid, valErr := svc.ValidateNodes(res.Nodes); valErr == nil && len(valid) > 0 {
+				res.Nodes = valid
+			} else if res.Kind == "node" {
+				if valErr != nil {
+					writeError(w, http.StatusBadRequest, valErr)
+					return
+				}
+				writeError(w, http.StatusBadRequest, errors.New("节点配置校验未通过"))
+				return
+			} else {
+				res.Nodes = nil
+				res.Ambiguous = false
+			}
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+
+	// 路由规则与 Loyalsoldier 资源管理 API
+	mux.HandleFunc("GET /api/routing", func(w http.ResponseWriter, r *http.Request) {
+		rules, presets, res := svc.RoutingSnapshot()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"rules":     rules,
+			"presets":   presets,
+			"resources": res,
+			"state":     svc.Profiles().Snapshot(),
+			"status":    svc.Status(),
+		})
+	})
+
+	mux.HandleFunc("POST /api/routing/save", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Rules            []RoutingRule `json:"rules"`
+			Reset            bool          `json:"reset"`
+			RestartIfRunning *bool         `json:"restart_if_running"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		restart := true
+		if req.RestartIfRunning != nil {
+			restart = *req.RestartIfRunning
+		}
+		state, res, status, err := svc.SaveRoutingRules(r.Context(), req.Rules, req.Reset, restart)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error":     err.Error(),
+				"rules":     state.RoutingRules,
+				"resources": res,
+				"state":     state,
+				"status":    status,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"rules":     state.RoutingRules,
+			"resources": res,
+			"state":     state,
+			"status":    status,
+		})
+	})
+
+	mux.HandleFunc("POST /api/routing/update", func(w http.ResponseWriter, r *http.Request) {
+		res, status, err := svc.UpdateRoutingResources(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{
+				"error":     err.Error(),
+				"resources": res,
+				"state":     svc.Profiles().Snapshot(),
+				"status":    status,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"resources": res,
+			"state":     svc.Profiles().Snapshot(),
+			"status":    status,
+		})
+	})
+
 	return mux
 }
 

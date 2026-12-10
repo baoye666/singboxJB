@@ -50,11 +50,56 @@ NS_ASSUME_NONNULL_BEGIN
 + (instancetype)fromDictionary:(NSDictionary *)dict;
 @end
 
+@interface SBRoutingRuleModel : NSObject
+@property (nonatomic, copy) NSString *ruleID;
+@property (nonatomic, assign) BOOL enabled;
+@property (nonatomic, copy) NSString *matchType;
+@property (nonatomic, copy) NSString *value;
+@property (nonatomic, copy) NSString *action;
+@property (nonatomic, copy) NSString *note;
++ (instancetype)fromDictionary:(NSDictionary *)dict;
+- (NSDictionary *)toDictionary;
+@end
+
+@interface SBRulePresetModel : NSObject
+@property (nonatomic, copy) NSString *matchType;
+@property (nonatomic, copy) NSString *value;
+@property (nonatomic, copy) NSString *action;
+@property (nonatomic, copy) NSString *label;
++ (instancetype)fromDictionary:(NSDictionary *)dict;
+@end
+
+@interface SBRoutingResourceStatusModel : NSObject
+@property (nonatomic, copy) NSString *source;
+@property (nonatomic, assign) BOOL ready;
+@property (nonatomic, copy) NSString *updatedAt;
+@property (nonatomic, assign) BOOL geositeCached;
+@property (nonatomic, assign) int64_t geositeBytes;
+@property (nonatomic, assign) BOOL geoipCached;
+@property (nonatomic, assign) int64_t geoipBytes;
+@property (nonatomic, assign) int64_t totalSRSBytes;
+@property (nonatomic, copy) NSArray<NSDictionary *> *compiledSets;
+@property (nonatomic, copy) NSArray<NSString *> *missingSets;
+@property (nonatomic, copy) NSString *lastError;
++ (instancetype)fromDictionary:(NSDictionary *)dict;
+@end
+
+@interface SBScanInspectResultModel : NSObject
+@property (nonatomic, copy) NSString *kind;
+@property (nonatomic, assign) BOOL ambiguous;
+@property (nonatomic, copy) NSString *summary;
+@property (nonatomic, copy) NSArray<SBNodeModel *> *nodes;
+@property (nonatomic, copy) NSString *subscriptionURL;
+@property (nonatomic, copy) NSString *suggestedName;
++ (instancetype)fromDictionary:(NSDictionary *)dict;
+@end
+
 @interface SBProfileStateModel : NSObject
 @property (nonatomic, copy) NSString *mode;
 @property (nonatomic, copy) NSString *selectedNodeID;
 @property (nonatomic, copy) NSArray<SBSubscriptionModel *> *subscriptions;
 @property (nonatomic, copy) NSArray<SBNodeModel *> *nodes;
+@property (nonatomic, copy) NSArray<SBRoutingRuleModel *> *routingRules;
 + (instancetype)fromDictionary:(NSDictionary *)dict;
 @end
 

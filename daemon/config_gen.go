@@ -5,30 +5,35 @@ import (
 	"errors"
 )
 
-// directDomainSuffixes 定义 rule 模式下走本地直连的纯境内后缀，避免误伤海外与测速站点。
+// directDomainSuffixes 在尚未下载 Loyalsoldier .srs 资源时提供基础直连域名兜底，避免规则模式下常见国内域名无法直连。
 var directDomainSuffixes = []string{
-	".cn",
-	".baidu.com",
-	".bdstatic.com",
-	".qq.com",
-	".taobao.com",
-	".tmall.com",
-	".alicdn.com",
-	".jd.com",
-	".bilibili.com",
-	".hdslb.com",
-	".163.com",
-	".126.com",
-	".weibo.com",
-	".zhihu.com",
-	".douyin.com",
-	".meituan.com",
-	".xiaohongshu.com",
-	".mihoyo.com",
+	"cn",
+	"baidu.com",
+	"bdstatic.com",
+	"qq.com",
+	"taobao.com",
+	"tmall.com",
+	"alicdn.com",
+	"jd.com",
+	"bilibili.com",
+	"hdslb.com",
+	"163.com",
+	"126.com",
+	"weibo.com",
+	"zhihu.com",
+	"douyin.com",
+	"meituan.com",
+	"xiaohongshu.com",
+	"mihoyo.com",
 }
 
-// BuildConfigJSON 根据当前代理模式与选中节点生成合规的 sing-box 1.15 配置 JSON。
+// BuildConfigJSON 使用默认兜底规则生成配置（兼容无规则管理器的单测调用）。
 func BuildConfigJSON(mode string, node *Node) ([]byte, error) {
+	return BuildConfigJSONWithRules(mode, node, nil, nil)
+}
+
+// BuildConfigJSONWithRules 根据当前代理模式、选中节点以及用户配置的路由规则/Loyalsoldier .srs 规则集生成 sing-box 1.15 配置 JSON。
+func BuildConfigJSONWithRules(mode string, node *Node, rules []RoutingRule, ruleMgr *RuleResourceManager) ([]byte, error) {
 	switch mode {
 	case ModeDirect:
 		return []byte(DefaultConfigJSON), nil
@@ -72,14 +77,99 @@ func BuildConfigJSON(mode string, node *Node) ([]byte, error) {
 		{"protocol": "dns", "action": "hijack-dns"},
 		{"ip_is_private": true, "outbound": "direct"},
 	}
+
+	var localRuleSets []map[string]any
+	addedRuleSetTags := make(map[string]struct{})
+
 	if mode == ModeRule {
-		dnsConfig["rules"] = []map[string]any{
-			{"domain_suffix": directDomainSuffixes, "server": "local-dns"},
+		activeRules := rules
+		if activeRules == nil {
+			activeRules = DefaultRoutingRules()
 		}
-		routeRules = append(routeRules, map[string]any{
-			"domain_suffix": directDomainSuffixes,
-			"outbound":      "direct",
-		})
+		var dnsRules []map[string]any
+		hasGeositeSRS := false
+
+		for _, r := range activeRules {
+			if !r.Enabled {
+				continue
+			}
+			switch r.MatchType {
+			case RuleMatchGeosite, RuleMatchGeoIP:
+				srsPath, ok := ruleMgr.RuleSetPathIfReady(r.MatchType, r.Value)
+				if !ok {
+					continue
+				}
+				tag := RuleSetTag(r.MatchType, r.Value)
+				if _, exists := addedRuleSetTags[tag]; !exists {
+					addedRuleSetTags[tag] = struct{}{}
+					localRuleSets = append(localRuleSets, map[string]any{
+						"tag":    tag,
+						"type":   "local",
+						"format": "binary",
+						"path":   srsPath,
+					})
+				}
+				routeRule := map[string]any{
+					"rule_set": []string{tag},
+				}
+				applyRouteRuleAction(routeRule, r.Action)
+				routeRules = append(routeRules, routeRule)
+
+				if r.MatchType == RuleMatchGeosite {
+					hasGeositeSRS = true
+					dnsRule := map[string]any{
+						"rule_set": []string{tag},
+					}
+					applyDNSRuleAction(dnsRule, r.Action)
+					dnsRules = append(dnsRules, dnsRule)
+				}
+
+			case RuleMatchDomain, RuleMatchDomainSuffix, RuleMatchDomainKeyword, RuleMatchDomainRegex, RuleMatchIPCIDR:
+				vals := splitCSV(r.Value)
+				if len(vals) == 0 {
+					continue
+				}
+				routeRule := map[string]any{
+					r.MatchType: vals,
+				}
+				applyRouteRuleAction(routeRule, r.Action)
+				routeRules = append(routeRules, routeRule)
+
+				if r.MatchType != RuleMatchIPCIDR {
+					dnsRule := map[string]any{
+						r.MatchType: vals,
+					}
+					applyDNSRuleAction(dnsRule, r.Action)
+					dnsRules = append(dnsRules, dnsRule)
+				}
+			}
+		}
+
+		// 若尚未下载 Loyalsoldier geosite .srs，注入轻量基础直连域名兜底
+		if !hasGeositeSRS {
+			dnsRules = append(dnsRules, map[string]any{
+				"domain_suffix": directDomainSuffixes,
+				"server":        "local-dns",
+			})
+			routeRules = append(routeRules, map[string]any{
+				"domain_suffix": directDomainSuffixes,
+				"outbound":      "direct",
+			})
+		}
+
+		if len(dnsRules) > 0 {
+			dnsConfig["rules"] = dnsRules
+		}
+	}
+
+	routeSection := map[string]any{
+		"rules":                   routeRules,
+		"auto_detect_interface":   true,
+		"default_domain_resolver": "local-dns",
+		"final":                   "proxy",
+	}
+	if len(localRuleSets) > 0 {
+		routeSection["rule_set"] = localRuleSets
 	}
 
 	cfg := map[string]any{
@@ -120,12 +210,7 @@ func BuildConfigJSON(mode string, node *Node) ([]byte, error) {
 				"tag":  "direct",
 			},
 		},
-		"route": map[string]any{
-			"rules":                   routeRules,
-			"auto_detect_interface":   true,
-			"default_domain_resolver": "local-dns",
-			"final":                   "proxy",
-		},
+		"route": routeSection,
 	}
 
 	raw, err := json.MarshalIndent(cfg, "", "  ")
@@ -133,4 +218,23 @@ func BuildConfigJSON(mode string, node *Node) ([]byte, error) {
 		return nil, err
 	}
 	return append(raw, '\n'), nil
+}
+
+func applyRouteRuleAction(rule map[string]any, action string) {
+	if action == RuleActionReject {
+		rule["action"] = "reject"
+		return
+	}
+	rule["outbound"] = action
+}
+
+func applyDNSRuleAction(rule map[string]any, action string) {
+	switch action {
+	case RuleActionReject:
+		rule["action"] = "reject"
+	case RuleActionDirect:
+		rule["server"] = "local-dns"
+	default:
+		rule["server"] = "remote-dns"
+	}
 }

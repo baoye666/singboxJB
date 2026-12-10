@@ -52,6 +52,92 @@ static NSString *SBStr(id obj) {
 
 @end
 
+@implementation SBRoutingRuleModel
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+	SBRoutingRuleModel *m = [[SBRoutingRuleModel alloc] init];
+	m.ruleID = SBStr(dict[@"id"]);
+	m.enabled = [dict[@"enabled"] boolValue];
+	m.matchType = SBStr(dict[@"match_type"]);
+	m.value = SBStr(dict[@"value"]);
+	m.action = SBStr(dict[@"action"]);
+	m.note = SBStr(dict[@"note"]);
+	return m;
+}
+
+- (NSDictionary *)toDictionary {
+	NSMutableDictionary *d = [NSMutableDictionary dictionary];
+	if (self.ruleID.length > 0) {
+		d[@"id"] = self.ruleID;
+	}
+	d[@"enabled"] = @(self.enabled);
+	d[@"match_type"] = self.matchType ?: @"";
+	d[@"value"] = self.value ?: @"";
+	d[@"action"] = self.action ?: @"direct";
+	if (self.note.length > 0) {
+		d[@"note"] = self.note;
+	}
+	return d;
+}
+
+@end
+
+@implementation SBRulePresetModel
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+	SBRulePresetModel *m = [[SBRulePresetModel alloc] init];
+	m.matchType = SBStr(dict[@"match_type"]);
+	m.value = SBStr(dict[@"value"]);
+	m.action = SBStr(dict[@"action"]);
+	m.label = SBStr(dict[@"label"]);
+	return m;
+}
+
+@end
+
+@implementation SBRoutingResourceStatusModel
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+	SBRoutingResourceStatusModel *m = [[SBRoutingResourceStatusModel alloc] init];
+	m.source = SBStr(dict[@"source"]);
+	m.ready = [dict[@"ready"] boolValue];
+	m.updatedAt = SBStr(dict[@"updated_at"]);
+	m.geositeCached = [dict[@"geosite_cached"] boolValue];
+	m.geositeBytes = [dict[@"geosite_bytes"] longLongValue];
+	m.geoipCached = [dict[@"geoip_cached"] boolValue];
+	m.geoipBytes = [dict[@"geoip_bytes"] longLongValue];
+	m.totalSRSBytes = [dict[@"total_srs_bytes"] longLongValue];
+	m.compiledSets = [dict[@"compiled_sets"] isKindOfClass:[NSArray class]] ? dict[@"compiled_sets"] : @[];
+	m.missingSets = [dict[@"missing_sets"] isKindOfClass:[NSArray class]] ? dict[@"missing_sets"] : @[];
+	m.lastError = SBStr(dict[@"last_error"]);
+	return m;
+}
+
+@end
+
+@implementation SBScanInspectResultModel
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+	SBScanInspectResultModel *m = [[SBScanInspectResultModel alloc] init];
+	m.kind = SBStr(dict[@"kind"]);
+	m.ambiguous = [dict[@"ambiguous"] boolValue];
+	m.summary = SBStr(dict[@"summary"]);
+	m.subscriptionURL = SBStr(dict[@"subscription_url"]);
+	m.suggestedName = SBStr(dict[@"suggested_name"]);
+
+	NSArray *rawNodes = [dict[@"nodes"] isKindOfClass:[NSArray class]] ? dict[@"nodes"] : @[];
+	NSMutableArray<SBNodeModel *> *nodes = [NSMutableArray arrayWithCapacity:rawNodes.count];
+	for (id item in rawNodes) {
+		if ([item isKindOfClass:[NSDictionary class]]) {
+			[nodes addObject:[SBNodeModel fromDictionary:item]];
+		}
+	}
+	m.nodes = nodes;
+	return m;
+}
+
+@end
+
 @implementation SBProfileStateModel
 
 + (instancetype)fromDictionary:(NSDictionary *)dict {
@@ -79,6 +165,15 @@ static NSString *SBStr(id obj) {
 		}
 	}
 	m.nodes = nodes;
+
+	NSArray *rawRules = [dict[@"routing_rules"] isKindOfClass:[NSArray class]] ? dict[@"routing_rules"] : @[];
+	NSMutableArray<SBRoutingRuleModel *> *rules = [NSMutableArray arrayWithCapacity:rawRules.count];
+	for (id item in rawRules) {
+		if ([item isKindOfClass:[NSDictionary class]]) {
+			[rules addObject:[SBRoutingRuleModel fromDictionary:item]];
+		}
+	}
+	m.routingRules = rules;
 	return m;
 }
 

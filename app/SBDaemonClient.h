@@ -42,6 +42,16 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)deleteSubscriptionID:(NSString *)subID
                   completion:(void (^)(SBProfileStateModel * _Nullable state, NSError * _Nullable error))completion;
 
+- (void)inspectScanContent:(NSString *)content
+                completion:(void (^)(SBScanInspectResultModel * _Nullable result, NSError * _Nullable error))completion;
+
+- (void)fetchRoutingWithCompletion:(void (^)(NSArray<SBRoutingRuleModel *> * _Nullable rules, NSArray<SBRulePresetModel *> * _Nullable presets, SBRoutingResourceStatusModel * _Nullable resources, SBProfileStateModel * _Nullable state, NSError * _Nullable error))completion;
+- (void)saveRoutingRules:(NSArray<SBRoutingRuleModel *> * _Nullable)rules
+                   reset:(BOOL)reset
+        restartIfRunning:(BOOL)restart
+              completion:(void (^)(NSArray<SBRoutingRuleModel *> * _Nullable rules, SBRoutingResourceStatusModel * _Nullable resources, SBProfileStateModel * _Nullable state, SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
+- (void)updateRoutingResourcesWithCompletion:(void (^)(SBRoutingResourceStatusModel * _Nullable resources, SBProfileStateModel * _Nullable state, SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
+
 @end
 
 NS_ASSUME_NONNULL_END

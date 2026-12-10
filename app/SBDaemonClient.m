@@ -21,8 +21,8 @@ static NSString *const kDaemonBaseURL = @"http://127.0.0.1:19099";
 	self = [super init];
 	if (self) {
 		NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-		cfg.timeoutIntervalForRequest = 20.0;
-		cfg.timeoutIntervalForResource = 30.0;
+		cfg.timeoutIntervalForRequest = 120.0;
+		cfg.timeoutIntervalForResource = 150.0;
 		_session = [NSURLSession sessionWithConfiguration:cfg];
 	}
 	return self;
@@ -306,6 +306,79 @@ static NSString *const kDaemonBaseURL = @"http://127.0.0.1:19099";
 	[self requestPath:@"/api/subscriptions/delete" method:@"POST" jsonBody:@{@"id": subID ?: @""} timeout:10.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
 		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
 		completion(state, error);
+	}];
+}
+
+- (void)inspectScanContent:(NSString *)content
+                completion:(void (^)(SBScanInspectResultModel * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/import/inspect" method:@"POST" jsonBody:@{@"content": content ?: @""} timeout:10.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, error);
+			return;
+		}
+		completion([SBScanInspectResultModel fromDictionary:json], nil);
+	}];
+}
+
+- (NSArray<SBRoutingRuleModel *> *)parseRulesFromArray:(id)raw {
+	NSArray *arr = [raw isKindOfClass:[NSArray class]] ? raw : @[];
+	NSMutableArray<SBRoutingRuleModel *> *out = [NSMutableArray arrayWithCapacity:arr.count];
+	for (id item in arr) {
+		if ([item isKindOfClass:[NSDictionary class]]) {
+			[out addObject:[SBRoutingRuleModel fromDictionary:item]];
+		}
+	}
+	return out;
+}
+
+- (void)fetchRoutingWithCompletion:(void (^)(NSArray<SBRoutingRuleModel *> * _Nullable, NSArray<SBRulePresetModel *> * _Nullable, SBRoutingResourceStatusModel * _Nullable, SBProfileStateModel * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/routing" method:@"GET" jsonBody:nil timeout:10.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, nil, nil, nil, error);
+			return;
+		}
+		NSArray<SBRoutingRuleModel *> *rules = [self parseRulesFromArray:json[@"rules"]];
+		NSArray *rawPresets = [json[@"presets"] isKindOfClass:[NSArray class]] ? json[@"presets"] : @[];
+		NSMutableArray<SBRulePresetModel *> *presets = [NSMutableArray arrayWithCapacity:rawPresets.count];
+		for (id item in rawPresets) {
+			if ([item isKindOfClass:[NSDictionary class]]) {
+				[presets addObject:[SBRulePresetModel fromDictionary:item]];
+			}
+		}
+		SBRoutingResourceStatusModel *res = [json[@"resources"] isKindOfClass:[NSDictionary class]] ? [SBRoutingResourceStatusModel fromDictionary:json[@"resources"]] : nil;
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		completion(rules, presets, res, state, nil);
+	}];
+}
+
+- (void)saveRoutingRules:(NSArray<SBRoutingRuleModel *> * _Nullable)rules
+                   reset:(BOOL)reset
+        restartIfRunning:(BOOL)restart
+              completion:(void (^)(NSArray<SBRoutingRuleModel *> * _Nullable, SBRoutingResourceStatusModel * _Nullable, SBProfileStateModel * _Nullable, SBStatusModel * _Nullable, NSError * _Nullable))completion {
+	NSMutableArray *serialized = [NSMutableArray array];
+	for (SBRoutingRuleModel *r in rules) {
+		[serialized addObject:[r toDictionary]];
+	}
+	NSDictionary *body = @{
+		@"rules": serialized,
+		@"reset": @(reset),
+		@"restart_if_running": @(restart),
+	};
+	[self requestPath:@"/api/routing/save" method:@"POST" jsonBody:body timeout:30.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		NSArray<SBRoutingRuleModel *> *savedRules = [json[@"rules"] isKindOfClass:[NSArray class]] ? [self parseRulesFromArray:json[@"rules"]] : nil;
+		SBRoutingResourceStatusModel *res = [json[@"resources"] isKindOfClass:[NSDictionary class]] ? [SBRoutingResourceStatusModel fromDictionary:json[@"resources"]] : nil;
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		SBStatusModel *status = [json[@"status"] isKindOfClass:[NSDictionary class]] ? [self statusFromDict:json[@"status"]] : nil;
+		completion(savedRules, res, state, status, error);
+	}];
+}
+
+- (void)updateRoutingResourcesWithCompletion:(void (^)(SBRoutingResourceStatusModel * _Nullable, SBProfileStateModel * _Nullable, SBStatusModel * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/routing/update" method:@"POST" jsonBody:@{} timeout:120.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		SBRoutingResourceStatusModel *res = [json[@"resources"] isKindOfClass:[NSDictionary class]] ? [SBRoutingResourceStatusModel fromDictionary:json[@"resources"]] : nil;
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		SBStatusModel *status = [json[@"status"] isKindOfClass:[NSDictionary class]] ? [self statusFromDict:json[@"status"]] : nil;
+		completion(res, state, status, error);
 	}];
 }
 

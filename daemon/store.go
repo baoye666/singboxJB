@@ -46,12 +46,13 @@ type Node struct {
 	LatencyError string          `json:"latency_error,omitempty"`
 }
 
-// ProfileState 保存当前代理模式、选中节点、订阅列表及节点列表。
+// ProfileState 保存当前代理模式、选中节点、订阅列表、节点列表及自定义路由规则。
 type ProfileState struct {
 	Mode           string         `json:"mode"`
 	SelectedNodeID string         `json:"selected_node_id"`
 	Subscriptions  []Subscription `json:"subscriptions"`
 	Nodes          []Node         `json:"nodes"`
+	RoutingRules   []RoutingRule  `json:"routing_rules"`
 }
 
 // ProfileStore 负责线程安全持久化 profiles.json。
@@ -73,6 +74,7 @@ func NewProfileStore(dataDir string) (*ProfileStore, error) {
 			Mode:          ModeDirect,
 			Subscriptions: []Subscription{},
 			Nodes:         []Node{},
+			RoutingRules:  DefaultRoutingRules(),
 		},
 	}
 	if err := store.load(); err != nil {
@@ -104,6 +106,17 @@ func (p *ProfileStore) load() error {
 	}
 	if loaded.Nodes == nil {
 		loaded.Nodes = []Node{}
+	}
+	if loaded.RoutingRules == nil {
+		loaded.RoutingRules = DefaultRoutingRules()
+	} else {
+		normalized := make([]RoutingRule, 0, len(loaded.RoutingRules))
+		for _, r := range loaded.RoutingRules {
+			if nr, err := ValidateAndNormalizeRoutingRule(r); err == nil {
+				normalized = append(normalized, nr)
+			}
+		}
+		loaded.RoutingRules = normalized
 	}
 	p.state = loaded
 	return nil
@@ -156,11 +169,14 @@ func (p *ProfileStore) cloneStateLocked() ProfileState {
 		}
 		nodes[i] = n
 	}
+	rules := make([]RoutingRule, len(p.state.RoutingRules))
+	copy(rules, p.state.RoutingRules)
 	return ProfileState{
 		Mode:           p.state.Mode,
 		SelectedNodeID: p.state.SelectedNodeID,
 		Subscriptions:  subs,
 		Nodes:          nodes,
+		RoutingRules:   rules,
 	}
 }
 
@@ -456,4 +472,38 @@ func (p *ProfileStore) UpdateLatencies(results map[string]LatencyResult) Profile
 	}
 	_ = p.saveLocked()
 	return p.cloneStateLocked()
+}
+
+// GetRoutingRules 返回当前持久化路由规则列表的拷贝。
+func (p *ProfileStore) GetRoutingRules() []RoutingRule {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]RoutingRule, len(p.state.RoutingRules))
+	copy(out, p.state.RoutingRules)
+	return out
+}
+
+// SetRoutingRules 校验、标准化并持久化自定义路由规则列表。
+func (p *ProfileStore) SetRoutingRules(rules []RoutingRule) (ProfileState, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	normalized := make([]RoutingRule, 0, len(rules))
+	for _, r := range rules {
+		nr, err := ValidateAndNormalizeRoutingRule(r)
+		if err != nil {
+			return ProfileState{}, err
+		}
+		normalized = append(normalized, nr)
+	}
+	p.state.RoutingRules = normalized
+	if err := p.saveLocked(); err != nil {
+		return ProfileState{}, err
+	}
+	return p.cloneStateLocked(), nil
+}
+
+// ResetRoutingRules 将路由规则恢复为默认 Loyalsoldier 预设（含广告拦截）。
+func (p *ProfileStore) ResetRoutingRules() (ProfileState, error) {
+	return p.SetRoutingRules(DefaultRoutingRules())
 }

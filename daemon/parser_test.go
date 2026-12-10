@@ -109,3 +109,46 @@ proxies:
 		validateGeneratedConfig(t, cfg)
 	}
 }
+
+func TestInspectScanContent(t *testing.T) {
+	// 1. 明确节点链接
+	res, err := InspectScanContent("vless://11111111-1111-1111-1111-111111111111@vless.example.com:443?security=tls&sni=vless.example.com#HK-VLESS")
+	if err != nil || res.Kind != "node" || res.Ambiguous || len(res.Nodes) != 1 {
+		t.Fatalf("expected explicit vless link -> node, got %+v err=%v", res, err)
+	}
+
+	// 2. 明确机场订阅链接（带路径与 token）
+	subURL := "https://sub.airport.example/api/v1/client/subscribe?token=abcdef123456"
+	res, err = InspectScanContent(subURL)
+	if err != nil || res.Kind != "subscription" || res.Ambiguous || res.SubscriptionURL != subURL {
+		t.Fatalf("expected airport URL -> subscription, got %+v err=%v", res, err)
+	}
+
+	// 3. sub:// Base64 订阅协议
+	subScheme := "sub://" + base64.StdEncoding.EncodeToString([]byte(subURL)) + "#MyAirport"
+	res, err = InspectScanContent(subScheme)
+	if err != nil || res.Kind != "subscription" || res.Ambiguous || res.SubscriptionURL != subURL || res.SuggestedName != "MyAirport" {
+		t.Fatalf("expected sub:// -> subscription, got %+v err=%v", res, err)
+	}
+
+	// 4. clash:// 安装订阅深链
+	clashURL := "clash://install-config?url=https%3A%2F%2Fsub.example.com%2Fclash.yaml&name=ClashSub"
+	res, err = InspectScanContent(clashURL)
+	if err != nil || res.Kind != "subscription" || res.SuggestedName != "ClashSub" {
+		t.Fatalf("expected clash:// -> subscription, got %+v err=%v", res, err)
+	}
+
+	// 5. 带认证的 HTTPS 代理链接（优先节点，允许切换）
+	httpProxy := "https://alice:secret@proxy.example.com:8443#US-HTTPS"
+	res, err = InspectScanContent(httpProxy)
+	if err != nil || res.Kind != "node" || !res.Ambiguous || len(res.Nodes) != 1 || res.SubscriptionURL != httpProxy {
+		t.Fatalf("expected authenticated https proxy -> node (ambiguous), got %+v err=%v", res, err)
+	}
+
+	// 6. 非标准端口无认证 HTTP 代理
+	plainHTTPProxy := "http://198.51.100.2:8080#OfficeProxy"
+	res, err = InspectScanContent(plainHTTPProxy)
+	if err != nil || res.Kind != "node" || !res.Ambiguous || len(res.Nodes) != 1 {
+		t.Fatalf("expected custom-port http proxy -> node (ambiguous), got %+v err=%v", res, err)
+	}
+}

@@ -59,6 +59,196 @@ func ParseImportContent(raw string) ([]Node, error) {
 	return nil, errors.New("未识别到支持的代理节点（支持 vless/vmess/trojan/ss/hysteria2/tuic/naive/anytls/socks/http 链接、Base64、Clash YAML 与 sing-box JSON）")
 }
 
+// ScanInspectResult 描述扫码识别后区分“节点链接”与“订阅链接”的结构化结果。
+type ScanInspectResult struct {
+	Kind            string `json:"kind"` // "node" | "subscription"
+	Ambiguous       bool   `json:"ambiguous"`
+	Summary         string `json:"summary"`
+	Nodes           []Node `json:"nodes,omitempty"`
+	SubscriptionURL string `json:"subscription_url,omitempty"`
+	SuggestedName   string `json:"suggested_name,omitempty"`
+}
+
+// InspectScanContent 智能区分扫码文本属于节点链接还是订阅链接。
+func InspectScanContent(raw string) (*ScanInspectResult, error) {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(raw, "\xef\xbb\xbf"))
+	if trimmed == "" {
+		return nil, errors.New("二维码内容为空")
+	}
+
+	// 1. 显式客户端订阅深链：sub://、clash://、sing-box://
+	if res, ok := tryParseExplicitSubscriptionScheme(trimmed); ok {
+		return res, nil
+	}
+
+	// 2. 单条 http:// / https:// URL：区分 HTTP(S) 代理节点与订阅地址
+	singleLine := !strings.ContainsAny(trimmed, "\r\n")
+	lower := strings.ToLower(trimmed)
+	if singleLine && (strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")) {
+		if res, ok := classifyHTTPScanURL(trimmed); ok {
+			return res, nil
+		}
+	}
+
+	// 3. 标准单节点 / 多行节点 / Base64 节点列表 / Clash YAML / sing-box JSON
+	if nodes, err := ParseImportContent(trimmed); err == nil && len(nodes) > 0 {
+		summary := fmt.Sprintf("识别到 %d 个节点", len(nodes))
+		if len(nodes) == 1 {
+			summary = fmt.Sprintf("识别为节点链接 · [%s] %s", strings.ToUpper(nodes[0].Type), nodes[0].Name)
+		}
+		return &ScanInspectResult{
+			Kind:    "node",
+			Summary: summary,
+			Nodes:   nodes,
+		}, nil
+	}
+
+	// 4. 兜底检查 Base64 编码的订阅地址
+	if singleLine {
+		if decoded, err := decodeBase64Flexible(trimmed); err == nil {
+			inner := strings.TrimSpace(decoded)
+			innerLower := strings.ToLower(inner)
+			if inner != "" && inner != trimmed {
+				if res, ok := tryParseExplicitSubscriptionScheme(inner); ok {
+					return res, nil
+				}
+				if strings.HasPrefix(innerLower, "http://") || strings.HasPrefix(innerLower, "https://") {
+					if res, ok := classifyHTTPScanURL(inner); ok {
+						return res, nil
+					}
+				}
+			}
+		}
+	}
+
+	return nil, errors.New("未识别到有效的代理节点或订阅链接")
+}
+
+func tryParseExplicitSubscriptionScheme(trimmed string) (*ScanInspectResult, bool) {
+	lower := strings.ToLower(trimmed)
+
+	// sub://<base64>[?remarks=...][#remarks]
+	if strings.HasPrefix(lower, "sub://") {
+		rest := trimmed[len("sub://"):]
+		var fragName string
+		if idx := strings.Index(rest, "#"); idx >= 0 {
+			fragName = unescapeFragment(rest[idx+1:])
+			rest = rest[:idx]
+		}
+		var queryName string
+		if idx := strings.Index(rest, "?"); idx >= 0 {
+			if q, err := url.ParseQuery(rest[idx+1:]); err == nil {
+				queryName = firstNonEmpty(q.Get("remarks"), q.Get("name"), q.Get("title"))
+			}
+			rest = rest[:idx]
+		}
+		decodedURL, err := decodeBase64Flexible(rest)
+		if err != nil {
+			return nil, false
+		}
+		decodedURL = strings.TrimSpace(decodedURL)
+		u, err := url.Parse(decodedURL)
+		if err != nil || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) || u.Hostname() == "" {
+			return nil, false
+		}
+		name := firstNonEmpty(fragName, queryName, u.Hostname())
+		return &ScanInspectResult{
+			Kind:            "subscription",
+			Ambiguous:       false,
+			Summary:         fmt.Sprintf("识别为订阅链接 (%s)", name),
+			SubscriptionURL: decodedURL,
+			SuggestedName:   name,
+		}, true
+	}
+
+	// clash://install-config?url=... / sing-box://import-remote-profile?url=...
+	if strings.HasPrefix(lower, "clash://") || strings.HasPrefix(lower, "sing-box://") {
+		u, err := url.Parse(trimmed)
+		if err != nil {
+			return nil, false
+		}
+		q := u.Query()
+		target := strings.TrimSpace(q.Get("url"))
+		if target == "" {
+			return nil, false
+		}
+		tu, err := url.Parse(target)
+		if err != nil || (!strings.EqualFold(tu.Scheme, "http") && !strings.EqualFold(tu.Scheme, "https")) || tu.Hostname() == "" {
+			return nil, false
+		}
+		name := firstNonEmpty(q.Get("name"), unescapeFragment(u.Fragment), tu.Hostname())
+		return &ScanInspectResult{
+			Kind:            "subscription",
+			Ambiguous:       false,
+			Summary:         fmt.Sprintf("识别为订阅链接 (%s)", name),
+			SubscriptionURL: target,
+			SuggestedName:   name,
+		}, true
+	}
+
+	return nil, false
+}
+
+func classifyHTTPScanURL(rawURL string) (*ScanInspectResult, bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Hostname() == "" {
+		return nil, false
+	}
+	hasUserInfo := u.User != nil && u.User.Username() != ""
+	cleanPath := u.Path == "" || u.Path == "/"
+
+	q := u.Query()
+	hasSubQuery := false
+	for k := range q {
+		kl := strings.ToLower(k)
+		if kl == "sni" || kl == "insecure" || kl == "allowinsecure" {
+			continue
+		}
+		hasSubQuery = true
+		break
+	}
+	lowerPath := strings.ToLower(u.Path)
+	looksLikeSubPath := !cleanPath && (strings.Contains(lowerPath, "sub") ||
+		strings.Contains(lowerPath, "api") ||
+		strings.Contains(lowerPath, "link") ||
+		strings.Contains(lowerPath, "client") ||
+		strings.Contains(lowerPath, "yaml") ||
+		strings.Contains(lowerPath, "yml") ||
+		strings.Contains(lowerPath, "json") ||
+		strings.Contains(lowerPath, "txt"))
+
+	portStr := u.Port()
+	nonStdPort := portStr != "" && portStr != "80" && portStr != "443"
+	suggestedName := firstNonEmpty(unescapeFragment(u.Fragment), u.Hostname())
+
+	nodeCandidate, nodeErr := parseHTTPURI(rawURL)
+	preferNode := nodeErr == nil && !hasSubQuery && !looksLikeSubPath && (hasUserInfo || (nonStdPort && cleanPath))
+
+	if preferNode {
+		return &ScanInspectResult{
+			Kind:            "node",
+			Ambiguous:       true,
+			Summary:         fmt.Sprintf("识别为 %s 代理节点 · %s", strings.ToUpper(u.Scheme), nodeCandidate.Name),
+			Nodes:           []Node{nodeCandidate},
+			SubscriptionURL: rawURL,
+			SuggestedName:   suggestedName,
+		}, true
+	}
+
+	ambiguous := nodeErr == nil && cleanPath && !hasSubQuery
+	res := &ScanInspectResult{
+		Kind:            "subscription",
+		Ambiguous:       ambiguous,
+		Summary:         fmt.Sprintf("识别为订阅链接 (%s)", suggestedName),
+		SubscriptionURL: rawURL,
+		SuggestedName:   suggestedName,
+	}
+	if ambiguous {
+		res.Nodes = []Node{nodeCandidate}
+	}
+	return res, true
+}
+
 func parseShareLines(text string) []Node {
 	normalized := strings.ReplaceAll(text, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")

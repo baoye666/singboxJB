@@ -1,6 +1,7 @@
 #import "SBNodesViewController.h"
 #import "SBDaemonClient.h"
 #import "SBModels.h"
+#import "SBQRScannerViewController.h"
 #import "SBVPNDetector.h"
 
 static NSString *const kSBGroupAllID = @"__all__";
@@ -761,9 +762,17 @@ static NSString *const kSBGroupManualID = @"manual";
 }
 
 - (void)addMenuTapped {
-	UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"导入代理节点"
-	                                                               message:@"支持 vless/vmess/trojan/ss/hysteria2/tuic/naive/anytls/socks/http"
+	UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"导入代理 / 订阅"
+	                                                               message:@"支持扫码（自动区分节点与订阅）及全部主流协议链接"
 	                                                        preferredStyle:UIAlertControllerStyleActionSheet];
+	[sheet addAction:[UIAlertAction actionWithTitle:@"扫码识别链接" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+		__weak typeof(self) weakSelf = self;
+		[SBQRScannerViewController presentFromViewController:self onNodeImported:^{
+			[weakSelf refreshProfilesAndStatus];
+		} onSubscriptionSaved:^{
+			[weakSelf refreshProfilesAndStatus];
+		}];
+	}]];
 	[sheet addAction:[UIAlertAction actionWithTitle:@"从剪贴板导入" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
 		[self importFromClipboard];
 	}]];

@@ -1,6 +1,7 @@
 #import "SBSubscriptionsViewController.h"
 #import "SBDaemonClient.h"
 #import "SBModels.h"
+#import "SBQRScannerViewController.h"
 
 @interface SBSubTableCell : UITableViewCell
 @property (nonatomic, strong) UILabel *titleLabel;
@@ -128,7 +129,25 @@
 }
 
 - (void)addTapped {
-	[self presentEditorForSubscription:nil];
+	UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"添加订阅 / 扫码识别"
+	                                                               message:@"可扫描机场订阅或单节点二维码，自动识别类型"
+	                                                        preferredStyle:UIAlertControllerStyleActionSheet];
+	[sheet addAction:[UIAlertAction actionWithTitle:@"扫码识别链接" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+		__weak typeof(self) weakSelf = self;
+		[SBQRScannerViewController presentFromViewController:self onNodeImported:^{
+			[weakSelf loadSubscriptions];
+		} onSubscriptionSaved:^{
+			[weakSelf loadSubscriptions];
+		}];
+	}]];
+	[sheet addAction:[UIAlertAction actionWithTitle:@"手动输入订阅链接" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+		[self presentEditorForSubscription:nil];
+	}]];
+	[sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+	if (sheet.popoverPresentationController) {
+		sheet.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItems.firstObject;
+	}
+	[self presentViewController:sheet animated:YES completion:nil];
 }
 
 - (void)presentEditorForSubscription:(SBSubscriptionModel * _Nullable)existing {

@@ -199,3 +199,62 @@ func TestExtractTunDNSIPAndDualStackConfig(t *testing.T) {
 		t.Fatalf("expected IPv6 tun address in default config")
 	}
 }
+
+func TestRoutingAndInspectAPIs(t *testing.T) {
+	tmp := t.TempDir()
+	svc, err := NewService(filepath.Join(tmp, "db"), filepath.Join(tmp, "log"))
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	defer svc.Logs().Close()
+	handler := NewAPIHandler(svc)
+
+	// 1. 扫码分类接口区分节点 vs 订阅
+	inspectSubReq, _ := json.Marshal(map[string]string{
+		"content": "https://panel.example.com/api/v1/client/subscribe?token=xyz",
+	})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/import/inspect", bytes.NewReader(inspectSubReq)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"kind":"subscription"`) {
+		t.Fatalf("expected subscription inspection, got (%d): %s", rec.Code, rec.Body.String())
+	}
+
+	inspectNodeReq, _ := json.Marshal(map[string]string{
+		"content": "anytls://pass123@any.example.com:443?sni=any.example.com#AnyNode",
+	})
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/import/inspect", bytes.NewReader(inspectNodeReq)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"kind":"node"`) {
+		t.Fatalf("expected node inspection, got (%d): %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. 获取初始路由规则并保存新增自定义规则
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/routing", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "category-ads-all") {
+		t.Fatalf("GET /api/routing failed (%d): %s", rec.Code, rec.Body.String())
+	}
+
+	savePayload, _ := json.Marshal(map[string]any{
+		"reset":              false,
+		"restart_if_running": false,
+		"rules": []RoutingRule{
+			{Enabled: true, MatchType: RuleMatchGeosite, Value: "category-ads-all", Action: RuleActionReject},
+			{Enabled: true, MatchType: RuleMatchDomainSuffix, Value: "corp.example.com", Action: RuleActionDirect},
+			{Enabled: true, MatchType: RuleMatchIPCIDR, Value: "8.8.4.4/32", Action: RuleActionProxy},
+		},
+	})
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/routing/save", bytes.NewReader(savePayload)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "corp.example.com") {
+		t.Fatalf("POST /api/routing/save failed (%d): %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. 验证重置默认规则
+	resetPayload, _ := json.Marshal(map[string]any{"reset": true, "restart_if_running": false})
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/routing/save", bytes.NewReader(resetPayload)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "geolocation-!cn") {
+		t.Fatalf("POST /api/routing/save reset failed (%d): %s", rec.Code, rec.Body.String())
+	}
+}

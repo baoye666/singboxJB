@@ -274,7 +274,7 @@ type StatusSnapshot struct {
 	LogPath               string   `json:"log_path"`
 }
 
-// Service 管理 sing-box 内核生命周期、节点/订阅状态与配置持久化。
+// Service 管理 sing-box 内核生命周期、节点/订阅状态、路由规则与配置持久化。
 type Service struct {
 	mu         sync.Mutex
 	dataDir    string
@@ -282,6 +282,7 @@ type Service struct {
 	logPath    string
 	logs       *LogStore
 	profiles   *ProfileStore
+	ruleMgr    *RuleResourceManager
 	dnsMgr     *SystemDNSManager
 
 	running       bool
@@ -308,6 +309,12 @@ func NewService(dataDir, logDir string) (*Service, error) {
 		return nil, err
 	}
 
+	ruleMgr, err := NewRuleResourceManager(dataDir, logs)
+	if err != nil {
+		logs.Close()
+		return nil, err
+	}
+
 	dnsMgr := NewSystemDNSManager(dataDir, logs)
 	dnsMgr.RecoverIfNeeded()
 
@@ -317,6 +324,7 @@ func NewService(dataDir, logDir string) (*Service, error) {
 		logPath:    logPath,
 		logs:       logs,
 		profiles:   profiles,
+		ruleMgr:    ruleMgr,
 		dnsMgr:     dnsMgr,
 	}
 	if _, err := svc.EnsureConfig(); err != nil {
@@ -365,11 +373,30 @@ func (s *Service) EnsureConfig() ([]byte, error) {
 	return []byte(DefaultConfigJSON), nil
 }
 
+// RuleManager 返回路由规则资源管理器实例。
+func (s *Service) RuleManager() *RuleResourceManager {
+	return s.ruleMgr
+}
+
+func (s *Service) buildConfigForMode(mode string, node *Node) ([]byte, error) {
+	return BuildConfigJSONWithRules(mode, node, s.profiles.GetRoutingRules(), s.ruleMgr)
+}
+
+func (s *Service) restartCoreIfRunning() (StatusSnapshot, error) {
+	if !s.IsRunning() {
+		return s.Status(), nil
+	}
+	if err := s.Stop(); err != nil {
+		return s.Status(), err
+	}
+	return s.Start("", true)
+}
+
 // ReadConfig 返回当前 config.json 内容（非 custom 模式优先同步最新节点生成的配置）。
 func (s *Service) ReadConfig() (string, error) {
 	mode, node := s.profiles.SelectedNode()
 	if mode != ModeCustom && (mode == ModeDirect || node != nil) {
-		if raw, err := BuildConfigJSON(mode, node); err == nil {
+		if raw, err := s.buildConfigForMode(mode, node); err == nil {
 			s.mu.Lock()
 			_ = os.WriteFile(s.configPath, raw, 0o644)
 			s.mu.Unlock()
@@ -453,7 +480,7 @@ func (s *Service) ApplySelection(mode, nodeID string, restartIfRunning bool) (Pr
 
 	curMode, curNode := s.profiles.SelectedNode()
 	if curMode != ModeCustom {
-		generated, err := BuildConfigJSON(curMode, curNode)
+		generated, err := s.buildConfigForMode(curMode, curNode)
 		if err != nil {
 			return state, s.Status(), err
 		}
@@ -473,15 +500,89 @@ func (s *Service) ApplySelection(mode, nodeID string, restartIfRunning bool) (Pr
 		}
 	}
 
-	if restartIfRunning && s.IsRunning() {
-		if err := s.Stop(); err != nil {
-			return state, s.Status(), err
-		}
-		status, err := s.Start("", true)
+	if restartIfRunning {
+		status, err := s.restartCoreIfRunning()
 		return s.profiles.Snapshot(), status, err
 	}
 
 	return s.profiles.Snapshot(), s.Status(), nil
+}
+
+// RoutingSnapshot 返回当前路由规则列表、推荐预设及 Loyalsoldier 路由资源状态。
+func (s *Service) RoutingSnapshot() ([]RoutingRule, []RulePresetOption, RoutingResourceStatus) {
+	rules := s.profiles.GetRoutingRules()
+	res := s.ruleMgr.Status(rules)
+	return rules, CommonRulePresets(), res
+}
+
+// SaveRoutingRules 更新或重置路由规则，按需编译缺失的本地 .srs 并在运行中热生效。
+func (s *Service) SaveRoutingRules(ctx context.Context, rules []RoutingRule, reset bool, restartIfRunning bool) (ProfileState, RoutingResourceStatus, StatusSnapshot, error) {
+	var state ProfileState
+	var err error
+	if reset {
+		state, err = s.profiles.ResetRoutingRules()
+	} else {
+		normalized := make([]RoutingRule, 0, len(rules))
+		for _, r := range rules {
+			nr, valErr := ValidateAndNormalizeRoutingRule(r)
+			if valErr != nil {
+				return s.profiles.Snapshot(), s.ruleMgr.Status(s.profiles.GetRoutingRules()), s.Status(), valErr
+			}
+			normalized = append(normalized, nr)
+		}
+		if ensureErr := s.ruleMgr.EnsureMissingForRules(ctx, normalized, s.IsRunning()); ensureErr != nil {
+			return s.profiles.Snapshot(), s.ruleMgr.Status(s.profiles.GetRoutingRules()), s.Status(), ensureErr
+		}
+		state, err = s.profiles.SetRoutingRules(normalized)
+	}
+	if err != nil {
+		return s.profiles.Snapshot(), s.ruleMgr.Status(s.profiles.GetRoutingRules()), s.Status(), err
+	}
+
+	curMode, curNode := s.profiles.SelectedNode()
+	if curMode == ModeRule && curNode != nil {
+		if generated, genErr := s.buildConfigForMode(curMode, curNode); genErr == nil {
+			if _, _, parseErr := s.parseAndFormatConfig(generated); parseErr == nil {
+				s.mu.Lock()
+				_ = os.WriteFile(s.configPath, generated, 0o644)
+				s.mu.Unlock()
+			}
+		}
+	}
+	res := s.ruleMgr.Status(state.RoutingRules)
+	s.logs.AppendSystem("info", fmt.Sprintf("routing rules saved (%d rules)", len(state.RoutingRules)))
+
+	var status StatusSnapshot
+	if restartIfRunning && curMode == ModeRule {
+		status, err = s.restartCoreIfRunning()
+	} else {
+		status = s.Status()
+	}
+	return s.profiles.Snapshot(), res, status, err
+}
+
+// UpdateRoutingResources 从 Loyalsoldier 更新 geosite / geoip 资源并编译 .srs，若在规则模式下运行中则自动重加载。
+func (s *Service) UpdateRoutingResources(ctx context.Context) (RoutingResourceStatus, StatusSnapshot, error) {
+	rules := s.profiles.GetRoutingRules()
+	res, err := s.ruleMgr.UpdateFromRemote(ctx, rules, s.IsRunning())
+	if err != nil {
+		return res, s.Status(), err
+	}
+	curMode, curNode := s.profiles.SelectedNode()
+	if curMode == ModeRule && curNode != nil {
+		if generated, genErr := s.buildConfigForMode(curMode, curNode); genErr == nil {
+			if _, _, parseErr := s.parseAndFormatConfig(generated); parseErr == nil {
+				s.mu.Lock()
+				_ = os.WriteFile(s.configPath, generated, 0o644)
+				s.mu.Unlock()
+			}
+		}
+	}
+	if curMode == ModeRule {
+		status, restartErr := s.restartCoreIfRunning()
+		return res, status, restartErr
+	}
+	return res, s.Status(), nil
 }
 
 func (s *Service) parseAndFormatConfig(raw []byte) ([]byte, option.Options, error) {
@@ -561,7 +662,13 @@ func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, erro
 	} else {
 		mode, node := s.profiles.SelectedNode()
 		if mode != ModeCustom {
-			generated, genErr := BuildConfigJSON(mode, node)
+			if mode == ModeRule {
+				res := s.ruleMgr.Status(s.profiles.GetRoutingRules())
+				if len(res.MissingSets) > 0 {
+					s.logs.AppendSystem("warn", "部分 Loyalsoldier 路由资源尚未下载 ("+strings.Join(res.MissingSets, ", ")+")，当前将降级兜底直连；请前往“规则”页更新路由资源")
+				}
+			}
+			generated, genErr := s.buildConfigForMode(mode, node)
 			if genErr != nil {
 				s.setLastError(genErr.Error())
 				return s.Status(), genErr

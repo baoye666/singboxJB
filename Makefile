@@ -12,12 +12,14 @@ SingBoxJB_FILES = \
 	app/SBAppDelegate.m \
 	app/SBDaemonClient.m \
 	app/SBVPNDetector.m \
+	app/SBQRScannerViewController.m \
+	app/SBRoutingViewController.m \
 	app/SBNodesViewController.m \
 	app/SBSubscriptionsViewController.m \
 	app/SBConfigViewController.m \
 	app/SBMainViewController.m
 
-SingBoxJB_FRAMEWORKS = UIKit Foundation CFNetwork NetworkExtension
+SingBoxJB_FRAMEWORKS = UIKit Foundation CFNetwork NetworkExtension AVFoundation CoreImage PhotosUI
 SingBoxJB_CFLAGS = -fobjc-arc -Iapp -Wall
 SingBoxJB_CODESIGN_FLAGS = -Sentitlements/app.plist
 

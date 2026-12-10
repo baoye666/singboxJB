@@ -1,6 +1,7 @@
 #import "SBAppDelegate.h"
 #import "SBNodesViewController.h"
 #import "SBSubscriptionsViewController.h"
+#import "SBRoutingViewController.h"
 #import "SBMainViewController.h"
 
 @implementation SBAppDelegate
@@ -20,14 +21,20 @@
 	                                                    image:[UIImage systemImageNamed:@"tray.full"]
 	                                                      tag:1];
 
+	SBRoutingViewController *routingVC = [[SBRoutingViewController alloc] init];
+	UINavigationController *routingNav = [[UINavigationController alloc] initWithRootViewController:routingVC];
+	routingNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"规则"
+	                                                       image:[UIImage systemImageNamed:@"arrow.triangle.branch"]
+	                                                         tag:2];
+
 	SBMainViewController *logsVC = [[SBMainViewController alloc] init];
 	UINavigationController *logsNav = [[UINavigationController alloc] initWithRootViewController:logsVC];
 	logsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"日志"
 	                                                    image:[UIImage systemImageNamed:@"terminal"]
-	                                                      tag:2];
+	                                                      tag:3];
 
 	UITabBarController *tabBar = [[UITabBarController alloc] init];
-	tabBar.viewControllers = @[nodesNav, subsNav, logsNav];
+	tabBar.viewControllers = @[nodesNav, subsNav, routingNav, logsNav];
 	self.window.rootViewController = tabBar;
 	[self.window makeKeyAndVisible];
 	return YES;

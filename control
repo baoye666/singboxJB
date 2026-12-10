@@ -1,6 +1,6 @@
 Package: com.baoye.singboxjb
 Name: SingBoxJB
-Version: 0.2.1
+Version: 0.3.1
 Architecture: iphoneos-arm64
 Description: Rootless iOS sing-box utun proxy client skeleton
 Maintainer: baoye
