@@ -7,6 +7,48 @@ static NSString *SBStr(id obj) {
 @implementation SBStatusModel
 @end
 
+@implementation SBTrackStatModel
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+	SBTrackStatModel *m = [[SBTrackStatModel alloc] init];
+	m.upSpeed = [dict[@"up_speed"] longLongValue];
+	m.downSpeed = [dict[@"down_speed"] longLongValue];
+	m.upTotal = [dict[@"up_total"] longLongValue];
+	m.downTotal = [dict[@"down_total"] longLongValue];
+	return m;
+}
+
+@end
+
+@implementation SBTrafficModel
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+	SBTrafficModel *m = [[SBTrafficModel alloc] init];
+	m.running = [dict[@"running"] boolValue];
+	m.activeNodeID = SBStr(dict[@"active_node_id"]);
+	m.activeNodeName = SBStr(dict[@"active_node_name"]);
+	m.proxy = [dict[@"proxy"] isKindOfClass:[NSDictionary class]]
+		? [SBTrackStatModel fromDictionary:dict[@"proxy"]]
+		: [SBTrackStatModel fromDictionary:@{}];
+	m.direct = [dict[@"direct"] isKindOfClass:[NSDictionary class]]
+		? [SBTrackStatModel fromDictionary:dict[@"direct"]]
+		: [SBTrackStatModel fromDictionary:@{}];
+
+	NSMutableDictionary<NSString *, SBTrackStatModel *> *nodes = [NSMutableDictionary dictionary];
+	id nodeStats = dict[@"nodes"];
+	if ([nodeStats isKindOfClass:[NSDictionary class]]) {
+		[(NSDictionary *)nodeStats enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL *stop) {
+			if ([key isKindOfClass:[NSString class]] && [value isKindOfClass:[NSDictionary class]]) {
+				nodes[key] = [SBTrackStatModel fromDictionary:value];
+			}
+		}];
+	}
+	m.nodes = nodes;
+	return m;
+}
+
+@end
+
 @implementation SBLogEntryModel
 @end
 

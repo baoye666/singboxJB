@@ -18,6 +18,10 @@ func NewAPIHandler(svc *Service) http.Handler {
 		writeJSON(w, http.StatusOK, svc.Status())
 	})
 
+	mux.HandleFunc("GET /api/traffic", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, svc.Traffic().Snapshot())
+	})
+
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
 		cfg, err := svc.ReadConfig()
 		if err != nil {
@@ -169,6 +173,7 @@ func NewAPIHandler(svc *Service) http.Handler {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		svc.Traffic().DropNode(req.ID)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"state":  state,
 			"status": svc.Status(),

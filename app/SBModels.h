@@ -18,6 +18,26 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *logPath;
 @end
 
+/// 单条流量通道的速率与累计值，单位均为字节。
+@interface SBTrackStatModel : NSObject
+@property (nonatomic, assign) int64_t upSpeed;
+@property (nonatomic, assign) int64_t downSpeed;
+@property (nonatomic, assign) int64_t upTotal;
+@property (nonatomic, assign) int64_t downTotal;
++ (instancetype)fromDictionary:(NSDictionary *)dict;
+@end
+
+/// /api/traffic 的解析结果：代理/直连通道 + 各节点累计代理流量。
+@interface SBTrafficModel : NSObject
+@property (nonatomic, assign) BOOL running;
+@property (nonatomic, copy) NSString *activeNodeID;
+@property (nonatomic, copy) NSString *activeNodeName;
+@property (nonatomic, strong) SBTrackStatModel *proxy;
+@property (nonatomic, strong) SBTrackStatModel *direct;
+@property (nonatomic, copy) NSDictionary<NSString *, SBTrackStatModel *> *nodes;
++ (instancetype)fromDictionary:(NSDictionary *)dict;
+@end
+
 @interface SBLogEntryModel : NSObject
 @property (nonatomic, assign) uint64_t seq;
 @property (nonatomic, copy) NSString *timestamp;

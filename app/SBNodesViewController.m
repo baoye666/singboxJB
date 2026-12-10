@@ -7,10 +7,41 @@
 static NSString *const kSBGroupAllID = @"__all__";
 static NSString *const kSBGroupManualID = @"manual";
 
+/// 以 1024 为进制格式化字节数（B/KB/MB/GB/TB）。
+static NSString *SBFormatBytes(int64_t bytes) {
+	if (bytes <= 0) {
+		return @"0 B";
+	}
+	NSArray<NSString *> *units = @[@"B", @"KB", @"MB", @"GB", @"TB"];
+	double value = (double)bytes;
+	NSUInteger unit = 0;
+	while (value >= 1024.0 && unit + 1 < units.count) {
+		value /= 1024.0;
+		unit++;
+	}
+	if (unit == 0) {
+		return [NSString stringWithFormat:@"%lld B", (long long)bytes];
+	}
+	if (value < 10.0) {
+		return [NSString stringWithFormat:@"%.2f %@", value, units[unit]];
+	}
+	if (value < 100.0) {
+		return [NSString stringWithFormat:@"%.1f %@", value, units[unit]];
+	}
+	return [NSString stringWithFormat:@"%.0f %@", value, units[unit]];
+}
+
+/// 速率显示：字节/秒。
+static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
+	return [SBFormatBytes(bytesPerSecond) stringByAppendingString:@"/s"];
+}
+
 @interface SBNodeTableCell : UITableViewCell
 @property (nonatomic, strong) UILabel *protoBadgeLabel;
 @property (nonatomic, strong) UILabel *nameLabel;
 @property (nonatomic, strong) UILabel *detailLabel;
+@property (nonatomic, strong) UILabel *trafficLabel;
+@property (nonatomic, strong) UIStackView *subtitleStack;
 @property (nonatomic, strong) UILabel *latencyLabel;
 @end
 
@@ -39,7 +70,20 @@ static NSString *const kSBGroupManualID = @"manual";
 		_detailLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
 		_detailLabel.textColor = [UIColor secondaryLabelColor];
 		_detailLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
-		[self.contentView addSubview:_detailLabel];
+
+		_trafficLabel = [[UILabel alloc] init];
+		_trafficLabel.translatesAutoresizingMaskIntoConstraints = NO;
+		_trafficLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightRegular];
+		_trafficLabel.textColor = [UIColor secondaryLabelColor];
+		_trafficLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+		_trafficLabel.hidden = YES;
+
+		// detail 与流量文本纵向堆叠，隐藏流量行时高度自动回收。
+		_subtitleStack = [[UIStackView alloc] initWithArrangedSubviews:@[_detailLabel, _trafficLabel]];
+		_subtitleStack.translatesAutoresizingMaskIntoConstraints = NO;
+		_subtitleStack.axis = UILayoutConstraintAxisVertical;
+		_subtitleStack.spacing = 3.0;
+		[self.contentView addSubview:_subtitleStack];
 
 		_latencyLabel = [[UILabel alloc] init];
 		_latencyLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -63,16 +107,16 @@ static NSString *const kSBGroupManualID = @"manual";
 			[_nameLabel.leadingAnchor constraintEqualToAnchor:_protoBadgeLabel.trailingAnchor constant:10.0],
 			[_nameLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_latencyLabel.leadingAnchor constant:-8.0],
 
-			[_detailLabel.topAnchor constraintEqualToAnchor:_nameLabel.bottomAnchor constant:3.0],
-			[_detailLabel.leadingAnchor constraintEqualToAnchor:_nameLabel.leadingAnchor],
-			[_detailLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_latencyLabel.leadingAnchor constant:-8.0],
-			[_detailLabel.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-10.0],
+			[_subtitleStack.topAnchor constraintEqualToAnchor:_nameLabel.bottomAnchor constant:3.0],
+			[_subtitleStack.leadingAnchor constraintEqualToAnchor:_nameLabel.leadingAnchor],
+			[_subtitleStack.trailingAnchor constraintLessThanOrEqualToAnchor:_latencyLabel.leadingAnchor constant:-8.0],
+			[_subtitleStack.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-10.0],
 		]];
 	}
 	return self;
 }
 
-- (void)configureWithNode:(SBNodeModel *)node selected:(BOOL)selected {
+- (void)configureWithNode:(SBNodeModel *)node selected:(BOOL)selected traffic:(SBTrackStatModel *)traffic isActive:(BOOL)isActive {
 	NSString *typeUpper = node.type.uppercaseString;
 	if ([node.type isEqualToString:@"shadowsocks"]) {
 		typeUpper = @"SS";
@@ -105,6 +149,27 @@ static NSString *const kSBGroupManualID = @"manual";
 
 	self.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
 	self.backgroundColor = selected ? [UIColor tertiarySystemFillColor] : [UIColor secondarySystemGroupedBackgroundColor];
+	[self configureTraffic:traffic isActive:isActive];
+}
+
+/// 只刷新第三行流量文本，避免轮询时重建整个 cell。
+- (void)configureTraffic:(SBTrackStatModel *)traffic isActive:(BOOL)isActive {
+	if (!traffic || (traffic.upTotal <= 0 && traffic.downTotal <= 0)) {
+		self.trafficLabel.hidden = YES;
+		self.trafficLabel.text = nil;
+		return;
+	}
+	self.trafficLabel.hidden = NO;
+	if (isActive) {
+		self.trafficLabel.text = [NSString stringWithFormat:@"↑ %@  ↓ %@ · 共 ↑%@ ↓%@",
+			SBFormatSpeed(traffic.upSpeed), SBFormatSpeed(traffic.downSpeed),
+			SBFormatBytes(traffic.upTotal), SBFormatBytes(traffic.downTotal)];
+		self.trafficLabel.textColor = [UIColor systemBlueColor];
+	} else {
+		self.trafficLabel.text = [NSString stringWithFormat:@"代理 ↑%@  ↓%@",
+			SBFormatBytes(traffic.upTotal), SBFormatBytes(traffic.downTotal)];
+		self.trafficLabel.textColor = [UIColor secondaryLabelColor];
+	}
 }
 
 - (UIColor *)colorForType:(NSString *)type {
@@ -236,6 +301,15 @@ static NSString *const kSBGroupManualID = @"manual";
 @property (nonatomic, strong) UIButton *toggleButton;
 @property (nonatomic, strong) UIActivityIndicatorView *actionSpinner;
 
+@property (nonatomic, strong) UIView *trafficCard;
+@property (nonatomic, strong) UILabel *trafficTitleLabel;
+@property (nonatomic, strong) UILabel *proxySpeedLabel;
+@property (nonatomic, strong) UILabel *proxyTotalLabel;
+@property (nonatomic, strong) UILabel *directSpeedLabel;
+@property (nonatomic, strong) UILabel *directTotalLabel;
+@property (nonatomic, strong) SBTrafficModel *traffic;
+@property (nonatomic, strong) NSTimer *trafficTimer;
+
 @property (nonatomic, strong) UIScrollView *groupScrollView;
 @property (nonatomic, strong) UIStackView *groupStackView;
 @property (nonatomic, strong) UITableView *tableView;
@@ -284,10 +358,12 @@ static NSString *const kSBGroupManualID = @"manual";
 - (void)viewWillDisappear:(BOOL)animated {
 	[super viewWillDisappear:animated];
 	[self stopPolling];
+	[self stopTrafficPolling];
 }
 
 - (void)dealloc {
 	[self stopPolling];
+	[self stopTrafficPolling];
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
@@ -305,6 +381,34 @@ static NSString *const kSBGroupManualID = @"manual";
 	                                                                             target:self
 	                                                                             action:@selector(refreshProfilesAndStatus)];
 	self.navigationItem.rightBarButtonItems = @[addItem, refreshItem];
+}
+
+/// 构造一行「通道名 + 速度 + 累计」的水平布局。
+- (UIStackView *)makeTrafficRowWithName:(NSString *)name {
+	UILabel *nameLabel = [[UILabel alloc] init];
+	nameLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+	nameLabel.textColor = [UIColor secondaryLabelColor];
+	nameLabel.text = name;
+	[nameLabel.widthAnchor constraintEqualToConstant:30.0].active = YES;
+
+	UILabel *speedLabel = [[UILabel alloc] init];
+	speedLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightMedium];
+	speedLabel.textColor = [UIColor labelColor];
+	speedLabel.text = @"~";
+
+	UILabel *totalLabel = [[UILabel alloc] init];
+	totalLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightRegular];
+	totalLabel.textColor = [UIColor tertiaryLabelColor];
+	totalLabel.textAlignment = NSTextAlignmentRight;
+	[totalLabel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+	[totalLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+	UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[nameLabel, speedLabel, totalLabel]];
+	row.translatesAutoresizingMaskIntoConstraints = NO;
+	row.axis = UILayoutConstraintAxisHorizontal;
+	row.alignment = UIStackViewAlignmentCenter;
+	row.spacing = 8.0;
+	return row;
 }
 
 - (void)setupUI {
@@ -359,6 +463,30 @@ static NSString *const kSBGroupManualID = @"manual";
 	self.actionSpinner.hidesWhenStopped = YES;
 	[self.toggleButton addSubview:self.actionSpinner];
 
+	// 实时网速卡片（代理 / 直连）
+	self.trafficCard = [[UIView alloc] init];
+	self.trafficCard.translatesAutoresizingMaskIntoConstraints = NO;
+	self.trafficCard.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+	self.trafficCard.layer.cornerRadius = 14.0;
+	[self.view addSubview:self.trafficCard];
+
+	self.trafficTitleLabel = [[UILabel alloc] init];
+	self.trafficTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+	self.trafficTitleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+	self.trafficTitleLabel.textColor = [UIColor secondaryLabelColor];
+	self.trafficTitleLabel.text = @"实时网速";
+	[self.trafficCard addSubview:self.trafficTitleLabel];
+
+	UIStackView *proxyRow = [self makeTrafficRowWithName:@"代理"];
+	self.proxySpeedLabel = (UILabel *)proxyRow.arrangedSubviews[1];
+	self.proxyTotalLabel = (UILabel *)proxyRow.arrangedSubviews[2];
+	[self.trafficCard addSubview:proxyRow];
+
+	UIStackView *directRow = [self makeTrafficRowWithName:@"直连"];
+	self.directSpeedLabel = (UILabel *)directRow.arrangedSubviews[1];
+	self.directTotalLabel = (UILabel *)directRow.arrangedSubviews[2];
+	[self.trafficCard addSubview:directRow];
+
 	// 分组筛选条
 	self.groupScrollView = [[UIScrollView alloc] init];
 	self.groupScrollView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -377,7 +505,7 @@ static NSString *const kSBGroupManualID = @"manual";
 	self.tableView.dataSource = self;
 	self.tableView.delegate = self;
 	self.tableView.rowHeight = UITableViewAutomaticDimension;
-	self.tableView.estimatedRowHeight = 58.0;
+	self.tableView.estimatedRowHeight = 72.0;
 	[self.tableView registerClass:[SBNodeTableCell class] forCellReuseIdentifier:@"NodeCell"];
 	[self.view addSubview:self.tableView];
 
@@ -422,7 +550,23 @@ static NSString *const kSBGroupManualID = @"manual";
 		[self.actionSpinner.trailingAnchor constraintEqualToAnchor:self.toggleButton.trailingAnchor constant:-14.0],
 		[self.actionSpinner.centerYAnchor constraintEqualToAnchor:self.toggleButton.centerYAnchor],
 
-		[self.groupScrollView.topAnchor constraintEqualToAnchor:self.controlCard.bottomAnchor constant:10.0],
+		[self.trafficCard.topAnchor constraintEqualToAnchor:self.controlCard.bottomAnchor constant:10.0],
+		[self.trafficCard.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14.0],
+		[self.trafficCard.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14.0],
+
+		[self.trafficTitleLabel.topAnchor constraintEqualToAnchor:self.trafficCard.topAnchor constant:10.0],
+		[self.trafficTitleLabel.leadingAnchor constraintEqualToAnchor:self.trafficCard.leadingAnchor constant:14.0],
+
+		[proxyRow.topAnchor constraintEqualToAnchor:self.trafficTitleLabel.bottomAnchor constant:8.0],
+		[proxyRow.leadingAnchor constraintEqualToAnchor:self.trafficCard.leadingAnchor constant:14.0],
+		[proxyRow.trailingAnchor constraintEqualToAnchor:self.trafficCard.trailingAnchor constant:-14.0],
+
+		[directRow.topAnchor constraintEqualToAnchor:proxyRow.bottomAnchor constant:6.0],
+		[directRow.leadingAnchor constraintEqualToAnchor:self.trafficCard.leadingAnchor constant:14.0],
+		[directRow.trailingAnchor constraintEqualToAnchor:self.trafficCard.trailingAnchor constant:-14.0],
+		[directRow.bottomAnchor constraintEqualToAnchor:self.trafficCard.bottomAnchor constant:-10.0],
+
+		[self.groupScrollView.topAnchor constraintEqualToAnchor:self.trafficCard.bottomAnchor constant:10.0],
 		[self.groupScrollView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14.0],
 		[self.groupScrollView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14.0],
 		[self.groupScrollView.heightAnchor constraintEqualToConstant:34.0],
@@ -461,6 +605,7 @@ static NSString *const kSBGroupManualID = @"manual";
 
 - (void)appDidEnterBackground {
 	[self stopPolling];
+	[self stopTrafficPolling];
 }
 
 - (void)pollStatusOnly {
@@ -472,6 +617,85 @@ static NSString *const kSBGroupManualID = @"manual";
 		self.isPolling = NO;
 		[self applyStatus:status error:error];
 	}];
+}
+
+- (void)startTrafficPolling {
+	if (self.trafficTimer) {
+		return;
+	}
+	[self pollTraffic];
+	self.trafficTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
+	                                                     target:self
+	                                                   selector:@selector(pollTraffic)
+	                                                   userInfo:nil
+	                                                    repeats:YES];
+}
+
+- (void)stopTrafficPolling {
+	[self.trafficTimer invalidate];
+	self.trafficTimer = nil;
+}
+
+- (void)pollTraffic {
+	[[SBDaemonClient sharedClient] fetchTrafficWithCompletion:^(SBTrafficModel * _Nullable traffic, NSError * _Nullable error) {
+		if (error || !traffic) {
+			return;
+		}
+		[self applyTraffic:traffic];
+	}];
+}
+
+- (void)applyTraffic:(SBTrafficModel *)traffic {
+	self.traffic = traffic;
+	if (!traffic.running) {
+		[self showTrafficPlaceholder];
+		return;
+	}
+	self.proxySpeedLabel.text = [NSString stringWithFormat:@"↓ %@   ↑ %@",
+		SBFormatSpeed(traffic.proxy.downSpeed), SBFormatSpeed(traffic.proxy.upSpeed)];
+	self.proxySpeedLabel.textColor = [UIColor labelColor];
+	self.proxyTotalLabel.text = [NSString stringWithFormat:@"共 %@",
+		SBFormatBytes(traffic.proxy.upTotal + traffic.proxy.downTotal)];
+	self.directSpeedLabel.text = [NSString stringWithFormat:@"↓ %@   ↑ %@",
+		SBFormatSpeed(traffic.direct.downSpeed), SBFormatSpeed(traffic.direct.upSpeed)];
+	self.directSpeedLabel.textColor = [UIColor labelColor];
+	self.directTotalLabel.text = [NSString stringWithFormat:@"共 %@",
+		SBFormatBytes(traffic.direct.upTotal + traffic.direct.downTotal)];
+	[self refreshVisibleCellTraffic];
+}
+
+/// 内核停止或守护进程不可达时显示占位符。
+- (void)showTrafficPlaceholder {
+	self.proxySpeedLabel.text = @"~";
+	self.directSpeedLabel.text = @"~";
+	self.proxySpeedLabel.textColor = [UIColor tertiaryLabelColor];
+	self.directSpeedLabel.textColor = [UIColor tertiaryLabelColor];
+	self.proxyTotalLabel.text = @"";
+	self.directTotalLabel.text = @"";
+	[self refreshVisibleCellTraffic];
+}
+
+- (SBTrackStatModel *)trafficStatForNode:(SBNodeModel *)node {
+	if (node.nodeID.length == 0) {
+		return nil;
+	}
+	return self.traffic.nodes[node.nodeID];
+}
+
+- (BOOL)isActiveNode:(SBNodeModel *)node {
+	return self.traffic.running && node.nodeID.length > 0 && [node.nodeID isEqualToString:self.traffic.activeNodeID];
+}
+
+/// 只更新可见 cell 的流量行，避免每秒 reloadData 打断滚动与选中态。
+- (void)refreshVisibleCellTraffic {
+	for (SBNodeTableCell *cell in self.tableView.visibleCells) {
+		NSIndexPath *indexPath = [self.tableView indexPathForCell:cell];
+		if (!indexPath || indexPath.row >= (NSInteger)self.filteredNodes.count) {
+			continue;
+		}
+		SBNodeModel *node = self.filteredNodes[indexPath.row];
+		[cell configureTraffic:[self trafficStatForNode:node] isActive:[self isActiveNode:node]];
+	}
 }
 
 - (void)refreshProfilesAndStatus {
@@ -602,6 +826,8 @@ static NSString *const kSBGroupManualID = @"manual";
 		self.statusTitleLabel.text = @"守护进程未连接";
 		self.statusDetailLabel.textColor = [UIColor systemRedColor];
 		self.statusDetailLabel.text = error.localizedDescription ?: @"无法访问 127.0.0.1:19099";
+		[self stopTrafficPolling];
+		[self showTrafficPlaceholder];
 		[self updateActionButtonForRunning:NO enabled:NO];
 		return;
 	}
@@ -629,8 +855,11 @@ static NSString *const kSBGroupManualID = @"manual";
 			self.statusDetailLabel.text = [NSString stringWithFormat:@"节点: %@ · 时长 %@",
 				nodeDesc, [self formatDuration:status.uptimeSec]];
 		}
+		[self startTrafficPolling];
 		[self updateActionButtonForRunning:YES enabled:YES];
 	} else {
+		[self stopTrafficPolling];
+		[self showTrafficPlaceholder];
 		self.statusDot.backgroundColor = extVPN.count > 0 ? [UIColor systemOrangeColor] : [UIColor systemGrayColor];
 		self.statusTitleLabel.text = @"内核已停止";
 		if (extVPN.count > 0) {
@@ -852,7 +1081,9 @@ static NSString *const kSBGroupManualID = @"manual";
 	SBNodeTableCell *cell = [tableView dequeueReusableCellWithIdentifier:@"NodeCell" forIndexPath:indexPath];
 	SBNodeModel *node = self.filteredNodes[indexPath.row];
 	BOOL selected = [node.nodeID isEqualToString:self.profileState.selectedNodeID];
-	[cell configureWithNode:node selected:selected];
+	[cell configureWithNode:node selected:selected
+	                 traffic:[self trafficStatForNode:node]
+	                  isActive:[self isActiveNode:node]];
 	return cell;
 }
 

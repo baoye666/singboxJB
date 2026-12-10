@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (instancetype)sharedClient;
 
 - (void)fetchStatus:(void (^)(SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
+- (void)fetchTrafficWithCompletion:(void (^)(SBTrafficModel * _Nullable traffic, NSError * _Nullable error))completion;
 - (void)startServiceForce:(BOOL)force
                completion:(void (^)(SBStatusModel * _Nullable status, NSArray<NSString *> * _Nullable conflictInterfaces, NSError * _Nullable error))completion;
 - (void)stopServiceWithCompletion:(void (^)(SBStatusModel * _Nullable status, NSError * _Nullable error))completion;

@@ -284,6 +284,7 @@ type Service struct {
 	profiles   *ProfileStore
 	ruleMgr    *RuleResourceManager
 	dnsMgr     *SystemDNSManager
+	traffic    *TrafficStats
 
 	running       bool
 	instance      *box.Box
@@ -326,6 +327,7 @@ func NewService(dataDir, logDir string) (*Service, error) {
 		profiles:   profiles,
 		ruleMgr:    ruleMgr,
 		dnsMgr:     dnsMgr,
+		traffic:    NewTrafficStats(dataDir),
 	}
 	if _, err := svc.EnsureConfig(); err != nil {
 		logs.AppendSystem("warn", "init default config warning: "+err.Error())
@@ -341,6 +343,11 @@ func (s *Service) Logs() *LogStore {
 // Profiles 返回节点与订阅存储实例。
 func (s *Service) Profiles() *ProfileStore {
 	return s.profiles
+}
+
+// Traffic 返回流量统计实例。
+func (s *Service) Traffic() *TrafficStats {
+	return s.traffic
 }
 
 // IsRunning 返回当前内核是否在运行。
@@ -651,6 +658,7 @@ func (s *Service) Status() StatusSnapshot {
 func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, error) {
 	var raw []byte
 	var err error
+	var trafficNodeID, trafficNodeName string
 
 	if strings.TrimSpace(optionalConfig) != "" {
 		saved, saveErr := s.saveConfigInternal(optionalConfig, true)
@@ -661,6 +669,9 @@ func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, erro
 		raw = []byte(saved)
 	} else {
 		mode, node := s.profiles.SelectedNode()
+		if mode != ModeCustom && node != nil {
+			trafficNodeID, trafficNodeName = node.ID, node.Name
+		}
 		if mode != ModeCustom {
 			if mode == ModeRule {
 				res := s.ruleMgr.Status(s.profiles.GetRoutingRules())
@@ -738,9 +749,13 @@ func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, erro
 		return s.Status(), err
 	}
 
+	// 挂载流量统计：此时 router 已创建且尚未转发任何流量，无并发风险。
+	s.traffic.Attach(instance.Router(), trafficNodeID, trafficNodeName)
+
 	if err := instance.Start(); err != nil {
 		cancel()
 		_ = instance.Close()
+		s.traffic.Detach()
 		s.lastError = err.Error()
 		s.mu.Unlock()
 		s.logs.AppendSystem("error", "start sing-box failed: "+err.Error())
@@ -799,6 +814,7 @@ func (s *Service) Stop() error {
 	if instance != nil {
 		closeErr = instance.Close()
 	}
+	s.traffic.Detach()
 	if closeErr != nil {
 		s.setLastError(closeErr.Error())
 		s.logs.AppendSystem("error", "stop sing-box error: "+closeErr.Error())

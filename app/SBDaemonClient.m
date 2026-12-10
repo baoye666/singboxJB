@@ -126,6 +126,16 @@ static NSString *const kDaemonBaseURL = @"http://127.0.0.1:19099";
 	}];
 }
 
+- (void)fetchTrafficWithCompletion:(void (^)(SBTrafficModel * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/traffic" method:@"GET" jsonBody:nil timeout:2.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, error);
+			return;
+		}
+		completion([SBTrafficModel fromDictionary:json], nil);
+	}];
+}
+
 - (void)startServiceForce:(BOOL)force
                completion:(void (^)(SBStatusModel * _Nullable, NSArray<NSString *> * _Nullable, NSError * _Nullable))completion {
 	[self requestPath:@"/api/start" method:@"POST" jsonBody:@{@"force": @(force)} timeout:15.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
