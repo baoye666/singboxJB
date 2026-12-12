@@ -1,5 +1,3 @@
-这是一份可以直接提交到 `baoye666/singboxJB` 的暂行版 `README.md`，内容基于目前 `v0.3.5` 的实际功能与构建约束编写，你可以按需微调细节：
-
 ```markdown
 # singboxJB
 
