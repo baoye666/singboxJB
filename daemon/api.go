@@ -128,6 +128,11 @@ func NewAPIHandler(svc *Service) http.Handler {
 		})
 	})
 
+	// 轻量节点列表：仅返回值，不含 RawURI/Outbound，供控制中心等内存受限的宿主使用。
+	mux.HandleFunc("GET /api/nodes", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, svc.NodeListView())
+	})
+
 	mux.HandleFunc("POST /api/nodes/import", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Content string `json:"content"`

@@ -14,6 +14,7 @@ BUNDLE_NAME = SingBoxJBCCModule
 
 SingBoxJBCCModule_FILES = \
 	SingBoxJBCCModule.m \
+	SingBoxJBCCMenuViewController.m \
 	SBCCDaemonClient.m
 SingBoxJBCCModule_FRAMEWORKS = UIKit Foundation
 SingBoxJBCCModule_PRIVATE_FRAMEWORKS = ControlCenterUIKit

@@ -33,6 +33,22 @@ static NSString *const kCCDaemonBaseURL = @"http://127.0.0.1:19099";
 	[self requestPath:@"/api/status" method:@"GET" body:nil timeout:2.0 completion:completion];
 }
 
+- (void)fetchNodes:(SBCCJSONCompletion)completion {
+	[self requestPath:@"/api/nodes" method:@"GET" body:nil timeout:2.0 completion:completion];
+}
+
+- (void)selectNode:(NSString *)nodeID
+              mode:(NSString *)mode
+  restartIfRunning:(BOOL)restartIfRunning
+         completion:(SBCCJSONCompletion)completion {
+	NSDictionary *body = @{
+		@"mode": mode.length > 0 ? mode : @"rule",
+		@"node_id": nodeID,
+		@"restart_if_running": @(restartIfRunning),
+	};
+	[self requestPath:@"/api/selection" method:@"POST" body:body timeout:20.0 completion:completion];
+}
+
 - (void)startProxy:(SBCCJSONCompletion)completion {
 	[self requestPath:@"/api/start" method:@"POST" body:@{@"force": @(NO)} timeout:20.0 completion:completion];
 }

@@ -12,6 +12,15 @@ typedef void (^SBCCJSONCompletion)(NSDictionary * _Nullable json, NSError * _Nul
 + (instancetype)sharedClient;
 
 - (void)fetchStatus:(SBCCJSONCompletion)completion;
+/// 轻量节点列表（GET /api/nodes）：只含 id/name/type/group_name/latency_ms，
+/// 不含 RawURI/Outbound，可安全在 SpringBoard 内解析。
+- (void)fetchNodes:(SBCCJSONCompletion)completion;
+/// 切换节点（POST /api/selection）。mode 由调用方原样透传，避免覆盖用户路由模式；
+/// restartIfRunning 为 YES 时由 daemon 热重载，为 NO 时仅改默认节点、不启动内核。
+- (void)selectNode:(NSString *)nodeID
+              mode:(NSString *)mode
+  restartIfRunning:(BOOL)restartIfRunning
+         completion:(SBCCJSONCompletion)completion;
 - (void)startProxy:(SBCCJSONCompletion)completion;
 - (void)stopProxy:(SBCCJSONCompletion)completion;
 

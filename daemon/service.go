@@ -654,6 +654,44 @@ func (s *Service) Status() StatusSnapshot {
 	}
 }
 
+// NodeSummary 是节点在控制中心等受限宿主中的轻量表示，刻意不含 RawURI 与 Outbound。
+type NodeSummary struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	GroupName string `json:"group_name"`
+	LatencyMs int    `json:"latency_ms"`
+}
+
+// NodeListView 描述轻量节点列表接口的返回体。
+type NodeListView struct {
+	Running        bool          `json:"running"`
+	Mode           string        `json:"mode"`
+	SelectedNodeID string        `json:"selected_node_id"`
+	Nodes          []NodeSummary `json:"nodes"`
+}
+
+// NodeListView 返回轻量节点列表，不含节点密钥与完整出站配置。
+func (s *Service) NodeListView() NodeListView {
+	state := s.profiles.Snapshot()
+	nodes := make([]NodeSummary, 0, len(state.Nodes))
+	for _, n := range state.Nodes {
+		nodes = append(nodes, NodeSummary{
+			ID:        n.ID,
+			Name:      n.Name,
+			Type:      n.Type,
+			GroupName: n.GroupName,
+			LatencyMs: n.LatencyMs,
+		})
+	}
+	return NodeListView{
+		Running:        s.IsRunning(),
+		Mode:           state.Mode,
+		SelectedNodeID: state.SelectedNodeID,
+		Nodes:          nodes,
+	}
+}
+
 // Start 读取（或可选保存并）启动 sing-box 内核；若检测到外部系统 VPN 且未指定 force，则拒绝启动。
 func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, error) {
 	var raw []byte

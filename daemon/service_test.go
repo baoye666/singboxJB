@@ -167,6 +167,84 @@ func TestAPIImportSubscriptionAndSwitchNodes(t *testing.T) {
 	}
 }
 
+func TestAPINodesLightListView(t *testing.T) {
+	tmp := t.TempDir()
+	svc, err := NewService(filepath.Join(tmp, "db"), filepath.Join(tmp, "log"))
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	defer svc.Logs().Close()
+
+	handler := NewAPIHandler(svc)
+
+	impBody, _ := json.Marshal(map[string]string{
+		"content": "naive+https://alice:bob@single.example.com:443?sni=single.example.com#SingleNaive",
+	})
+	impRec := httptest.NewRecorder()
+	handler.ServeHTTP(impRec, httptest.NewRequest(http.MethodPost, "/api/nodes/import", bytes.NewReader(impBody)))
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("import failed (%d): %s", impRec.Code, impRec.Body.String())
+	}
+	var impResp struct {
+		State ProfileState `json:"state"`
+	}
+	if err := json.Unmarshal(impRec.Body.Bytes(), &impResp); err != nil {
+		t.Fatalf("decode import response failed: %v", err)
+	}
+	if len(impResp.State.Nodes) != 1 {
+		t.Fatalf("expected 1 imported node, got %d", len(impResp.State.Nodes))
+	}
+	nodeID := impResp.State.Nodes[0].ID
+
+	selBody, _ := json.Marshal(map[string]any{
+		"mode":    ModeRule,
+		"node_id": nodeID,
+	})
+	selRec := httptest.NewRecorder()
+	handler.ServeHTTP(selRec, httptest.NewRequest(http.MethodPost, "/api/selection", bytes.NewReader(selBody)))
+	if selRec.Code != http.StatusOK {
+		t.Fatalf("selection failed (%d): %s", selRec.Code, selRec.Body.String())
+	}
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("nodes failed (%d): %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "raw_uri") || strings.Contains(body, "outbound") || strings.Contains(body, "alice:bob") {
+		t.Fatalf("lightweight node list leaked secrets: %s", body)
+	}
+
+	var view struct {
+		Running        bool   `json:"running"`
+		Mode           string `json:"mode"`
+		SelectedNodeID string `json:"selected_node_id"`
+		Nodes          []struct {
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			Type      string `json:"type"`
+			GroupName string `json:"group_name"`
+			LatencyMs int    `json:"latency_ms"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatalf("decode nodes response failed: %v", err)
+	}
+	if view.Running {
+		t.Fatalf("expected proxy stopped, got running=true")
+	}
+	if view.Mode != ModeRule {
+		t.Fatalf("expected mode %q, got %q", ModeRule, view.Mode)
+	}
+	if view.SelectedNodeID != nodeID {
+		t.Fatalf("expected selected node %q, got %q", nodeID, view.SelectedNodeID)
+	}
+	if len(view.Nodes) != 1 || view.Nodes[0].ID != nodeID || view.Nodes[0].Name != "SingleNaive" || view.Nodes[0].Type == "" {
+		t.Fatalf("unexpected lightweight nodes: %+v", view.Nodes)
+	}
+}
+
 func TestIsTunnelInterfaceName(t *testing.T) {
 	if !isTunnelInterfaceName("utun5") || !isTunnelInterfaceName("ppp0") {
 		t.Fatalf("expected utun5/ppp0 to be recognized as tunnel interfaces")
