@@ -37,6 +37,10 @@ SingBoxJBWidget_RESOURCE_DIRS = app/widget/Resources
 
 include $(THEOS_MAKE_PATH)/appex.mk
 
+# 控制中心开关模块不在本工程内编译：它必须带 arm64e(ABI v2) 分片，
+# 由 cc/Makefile + scripts/setup_cc_toolchain.sh 单独构建，
+# 再由 scripts/build_deb.sh 放进 layout/Library/ControlCenter/Bundles/。
+
 before-package::
 	@if [ -d "$(THEOS_STAGING_DIR)/DEBIAN" ]; then chmod 0755 "$(THEOS_STAGING_DIR)/DEBIAN"; fi
 	@if [ -f "$(THEOS_STAGING_DIR)/DEBIAN/postinst" ]; then chmod 0755 "$(THEOS_STAGING_DIR)/DEBIAN/postinst"; fi
