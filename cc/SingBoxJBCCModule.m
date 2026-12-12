@@ -1,6 +1,5 @@
 #import <ControlCenterUIKit/CCUIToggleModule.h>
 #import "SBCCDaemonClient.h"
-#import "SBCCDebugTrace.h"
 
 // 控制中心「代理」开关。
 // 运行在 SpringBoard 进程内：这里只做状态查询与启停请求，
@@ -18,9 +17,7 @@ static const NSTimeInterval kCCStatusRefreshInterval = 2.0;
 }
 
 - (instancetype)init {
-	SBCCMark("init: entered");
 	self = [super init];
-	SBCCMark("init: super returned");
 	if (self) {
 		_running = NO;
 		_busy = NO;
@@ -30,18 +27,15 @@ static const NSTimeInterval kCCStatusRefreshInterval = 2.0;
 		__weak typeof(self) weakSelf = self;
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
 		               dispatch_get_main_queue(), ^{
-			SBCCMark("init: delayed refresh fired");
 			[weakSelf refreshFromDaemonIfNeeded];
 		});
 	}
-	SBCCMark("init: done");
 	return self;
 }
 
 #pragma mark - CCUIToggleModule
 
 - (UIImage *)iconGlyph {
-	SBCCMark("iconGlyph");
 	UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:22
 	                                                                                    weight:UIImageSymbolWeightSemibold];
 	UIImage *glyph = [UIImage systemImageNamed:@"shield.lefthalf.filled" withConfiguration:config];
@@ -56,13 +50,11 @@ static const NSTimeInterval kCCStatusRefreshInterval = 2.0;
 }
 
 - (BOOL)isSelected {
-	SBCCMark("isSelected");
 	[self refreshFromDaemonIfNeeded];
 	return _running;
 }
 
 - (void)setSelected:(BOOL)selected {
-	SBCCMark(selected ? "setSelected:YES" : "setSelected:NO");
 	if (_busy) {
 		// 上一次操作还没结束：忽略本次点击，只把界面拉回真实状态
 		[self scheduleRefreshState];
@@ -116,9 +108,7 @@ static const NSTimeInterval kCCStatusRefreshInterval = 2.0;
 			return;
 		}
 		strongSelf->_refreshScheduled = NO;
-		SBCCMark("scheduleRefreshState: calling refreshState");
 		[strongSelf refreshState];
-		SBCCMark("scheduleRefreshState: refreshState returned");
 	});
 }
 

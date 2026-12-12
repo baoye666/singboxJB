@@ -9,7 +9,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$HOME/.cache/singboxjb-build}"
 
-# Control Center 模块默认不打包（当前实现在 iOS 16 上会让 SpringBoard 挂死）。
+# Control Center 模块默认不打包：它必须用 macOS 的 Xcode clang 编译（arm64e ObjC
+# ptrauth 重定位）；Linux/WSL 工具链产出的 bundle 会让 iOS 16 SpringBoard 装载期 SIGBUS。
 INCLUDE_CC="${INCLUDE_CC:-0}"
 for arg in "$@"; do
   case "$arg" in
@@ -17,7 +18,7 @@ for arg in "$@"; do
     --no-cc)   INCLUDE_CC=0 ;;
     -h|--help)
       echo "用法: bash scripts/build_deb.sh [--with-cc|--no-cc]"
-      echo "  --with-cc  把 Control Center 开关模块打进 deb（默认关闭，当前实现有 SpringBoard 挂死风险）"
+      echo "  --with-cc  把 Control Center 开关模块打进 deb（仅限 macOS；Linux 工具链不支持 arm64e ObjC ptrauth）"
       echo "  --no-cc    不打包 Control Center 模块（默认）"
       exit 0 ;;
     *) echo "未知参数: $arg" >&2; exit 2 ;;
@@ -30,6 +31,13 @@ export PATH="$THEOS/bin:/usr/local/go/bin:$HOME/go/bin:$PATH"
 HOST_OS="$(uname -s)"
 SDK="$THEOS/sdks/iPhoneOS16.5.sdk"
 GO_LDFLAGS=()
+
+# 硬拦截：Linux 的 clang 不会给 ObjC 元数据签发 ptrauth 重定位，产物在 iOS 16 上必挂。
+if [ "$HOST_OS" != "Darwin" ] && [ "$INCLUDE_CC" = "1" ]; then
+  echo "错误: Linux 工具链不支持 arm64e ObjC ptrauth，请在 macOS 上构建 CC 模块" >&2
+  echo "      （--with-cc / INCLUDE_CC=1 仅限 macOS）" >&2
+  exit 1
+fi
 
 if [ "$HOST_OS" = "Darwin" ]; then
   CLANG="$(xcrun --sdk iphoneos -f clang 2>/dev/null || command -v clang || true)"
@@ -365,16 +373,9 @@ if [ "$INCLUDE_CC" = "1" ]; then
       THEOS="$THEOS" make FINALPACKAGE=1 ARCHS="arm64 arm64e" TARGET="${SBJB_TARGET:-iphone:clang:16.5:15.0}"
     )
   else
-    CC_THEOS="$(bash "$BUILD_DIR/scripts/setup_cc_toolchain.sh")"
-    if [ -z "$CC_THEOS" ] || [ ! -e "$CC_THEOS/toolchain/linux/iphone/bin/clang" ]; then
-      echo "准备 Control Center 工具链失败" >&2
-      exit 1
-    fi
-    (
-      cd "$BUILD_DIR/cc"
-      THEOS="$CC_THEOS" make clean >/dev/null 2>&1 || true
-      THEOS="$CC_THEOS" make FINALPACKAGE=1
-    )
+    # 参数解析处已硬拦截，这里兜底，防止以后有人改坏判断
+    echo "错误: Linux 工具链不支持 arm64e ObjC ptrauth，请在 macOS 上构建 CC 模块" >&2
+    exit 1
   fi
   CC_BUNDLE_SRC="$BUILD_DIR/cc/.theos/obj/SingBoxJBCCModule.bundle"
   if [ ! -x "$CC_BUNDLE_SRC/SingBoxJBCCModule" ]; then
@@ -393,6 +394,8 @@ if [ "$INCLUDE_CC" = "1" ]; then
   mkdir -p "$CC_BUNDLE_DST"
   cp -a "$CC_BUNDLE_SRC" "$CC_BUNDLE_DST/"
   chmod -R a+rX,go-w "$CC_BUNDLE_DST"
+  find "$CC_BUNDLE_DST/SingBoxJBCCModule.bundle" -type f ! -name SingBoxJBCCModule -exec chmod 0644 {} +
+  find "$CC_BUNDLE_DST/SingBoxJBCCModule.bundle" -type d -exec chmod 0755 {} +
   chmod 0755 "$CC_BUNDLE_DST/SingBoxJBCCModule.bundle/SingBoxJBCCModule"
 else
   echo "  已跳过（需要打包请传 --with-cc）"

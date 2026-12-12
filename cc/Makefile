@@ -14,8 +14,7 @@ BUNDLE_NAME = SingBoxJBCCModule
 
 SingBoxJBCCModule_FILES = \
 	SingBoxJBCCModule.m \
-	SBCCDaemonClient.m \
-	SBCCDebugTrace.m
+	SBCCDaemonClient.m
 SingBoxJBCCModule_FRAMEWORKS = UIKit Foundation
 SingBoxJBCCModule_PRIVATE_FRAMEWORKS = ControlCenterUIKit
 SingBoxJBCCModule_CFLAGS = -fobjc-arc -Wall -Wno-deprecated-declarations
