@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -217,6 +218,92 @@ func (p *ProfileStore) AddManualNodes(nodes []Node) ([]Node, ProfileState, error
 		return nil, ProfileState{}, err
 	}
 	return added, p.cloneStateLocked(), nil
+}
+
+// GetNode 返回指定节点的深拷贝。
+func (p *ProfileStore) GetNode(nodeID string) (Node, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, n := range p.state.Nodes {
+		if n.ID == nodeID {
+			if len(n.Outbound) > 0 {
+				cp := make([]byte, len(n.Outbound))
+				copy(cp, n.Outbound)
+				n.Outbound = cp
+			}
+			return n, nil
+		}
+	}
+	return Node{}, errors.New("node not found")
+}
+
+// UpsertManualNode 新增或更新手动节点。新增不会自动选中；更新仅允许手动节点，
+// 并保留 ID/SubID/分组，清空旧延迟。调用方负责决定是否重建/重启配置。
+func (p *ProfileStore) UpsertManualNode(node Node) (Node, ProfileState, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if strings.TrimSpace(node.ID) == "" {
+		node.ID = newID("node")
+		node.SubID = ManualSubID
+		node.GroupName = ManualSubName
+		node.LatencyMs = 0
+		node.LatencyError = ""
+		p.state.Nodes = append(p.state.Nodes, node)
+		if err := p.saveLocked(); err != nil {
+			return Node{}, ProfileState{}, err
+		}
+		return node, p.cloneStateLocked(), nil
+	}
+
+	for i := range p.state.Nodes {
+		if p.state.Nodes[i].ID != node.ID {
+			continue
+		}
+		if p.state.Nodes[i].SubID != ManualSubID {
+			return Node{}, ProfileState{}, errors.New("仅手动导入的节点支持编辑")
+		}
+		node.SubID = ManualSubID
+		node.GroupName = p.state.Nodes[i].GroupName
+		if node.GroupName == "" {
+			node.GroupName = ManualSubName
+		}
+		node.LatencyMs = 0
+		node.LatencyError = ""
+		p.state.Nodes[i] = node
+		if err := p.saveLocked(); err != nil {
+			return Node{}, ProfileState{}, err
+		}
+		return node, p.cloneStateLocked(), nil
+	}
+	return Node{}, ProfileState{}, errors.New("node not found")
+}
+
+// DeleteNodeClearingSelection 删除节点；若删除的是选中节点则清空选中，不自动切换。
+func (p *ProfileStore) DeleteNodeClearingSelection(nodeID string) (ProfileState, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	filtered := make([]Node, 0, len(p.state.Nodes))
+	found := false
+	for _, n := range p.state.Nodes {
+		if n.ID == nodeID {
+			found = true
+			continue
+		}
+		filtered = append(filtered, n)
+	}
+	if !found {
+		return ProfileState{}, errors.New("node not found")
+	}
+	p.state.Nodes = filtered
+	if p.state.SelectedNodeID == nodeID {
+		p.state.SelectedNodeID = ""
+	}
+	if err := p.saveLocked(); err != nil {
+		return ProfileState{}, err
+	}
+	return p.cloneStateLocked(), nil
 }
 
 // DeleteNode 删除指定节点；若删除的是当前选中节点则自动回退选中首个节点或清空。

@@ -1,6 +1,7 @@
 #import "SBDaemonClient.h"
 
 static NSString *const kDaemonBaseURL = @"http://127.0.0.1:19099";
+NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 
 @interface SBDaemonClient ()
 @property (nonatomic, strong) NSURLSession *session;
@@ -75,9 +76,15 @@ static NSString *const kDaemonBaseURL = @"http://127.0.0.1:19099";
 			if (![msg isKindOfClass:[NSString class]] || msg.length == 0) {
 				msg = [NSString stringWithFormat:@"HTTP %ld", (long)httpResp.statusCode];
 			}
+			NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+			userInfo[NSLocalizedDescriptionKey] = msg;
+			NSString *field = [dict[@"field"] isKindOfClass:[NSString class]] ? dict[@"field"] : nil;
+			if (field.length > 0) {
+				userInfo[SBDaemonErrorFieldKey] = field;
+			}
 			NSError *apiErr = [NSError errorWithDomain:@"SingBoxJB"
 			                                      code:httpResp.statusCode
-			                                  userInfo:@{NSLocalizedDescriptionKey: msg}];
+			                                  userInfo:userInfo];
 			dispatch_async(dispatch_get_main_queue(), ^{
 				completion(dict, apiErr);
 			});
@@ -279,6 +286,45 @@ static NSString *const kDaemonBaseURL = @"http://127.0.0.1:19099";
 	[self requestPath:@"/api/nodes/ping" method:@"POST" jsonBody:body timeout:25.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
 		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
 		completion(state, error);
+	}];
+}
+
+- (void)fetchManualNodeDetailWithID:(NSString *)nodeID
+                         completion:(void (^)(SBNodeModel * _Nullable node, NSDictionary * _Nullable fields, NSError * _Nullable error))completion {
+	NSString *encoded = [nodeID stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
+	NSString *path = [NSString stringWithFormat:@"/api/nodes/manual/detail?id=%@", encoded];
+	[self requestPath:path method:@"GET" jsonBody:nil timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, nil, error);
+			return;
+		}
+		NSDictionary *nodeDict = [json[@"node"] isKindOfClass:[NSDictionary class]] ? json[@"node"] : nil;
+		NSDictionary *fields = [json[@"fields"] isKindOfClass:[NSDictionary class]] ? json[@"fields"] : @{};
+		SBNodeModel *node = nodeDict ? [SBNodeModel fromDictionary:nodeDict] : nil;
+		completion(node, fields, nil);
+	}];
+}
+
+- (void)saveManualNodeWithID:(NSString * _Nullable)nodeID
+                        type:(NSString *)type
+                        name:(NSString *)name
+                      server:(NSString *)server
+                        port:(NSInteger)port
+                      fields:(NSDictionary *)fields
+                  completion:(void (^)(SBProfileStateModel * _Nullable state, BOOL saved, BOOL restarted, NSString * _Nullable warning, NSError * _Nullable error))completion {
+	NSMutableDictionary *body = [NSMutableDictionary dictionary];
+	body[@"id"] = nodeID ?: @"";
+	body[@"type"] = type ?: @"";
+	body[@"name"] = name ?: @"";
+	body[@"server"] = server ?: @"";
+	body[@"port"] = @(port);
+	body[@"fields"] = fields ?: @{};
+	[self requestPath:@"/api/nodes/manual/save" method:@"POST" jsonBody:body timeout:20.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		BOOL saved = [json[@"saved"] boolValue];
+		BOOL restarted = [json[@"restarted"] boolValue];
+		NSString *warning = [json[@"warning"] isKindOfClass:[NSString class]] && ((NSString *)json[@"warning"]).length > 0 ? json[@"warning"] : nil;
+		completion(state, saved, restarted, warning, error);
 	}];
 }
 

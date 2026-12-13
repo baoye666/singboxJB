@@ -3,6 +3,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// 后端字段级校验失败时，NSError.userInfo 中携带的字段 key。
+FOUNDATION_EXPORT NSString * const SBDaemonErrorFieldKey;
+
 @interface SBDaemonClient : NSObject
 
 + (instancetype)sharedClient;
@@ -32,6 +35,16 @@ NS_ASSUME_NONNULL_BEGIN
         completion:(void (^)(SBProfileStateModel * _Nullable state, SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
 - (void)pingNodes:(NSArray<NSString *> * _Nullable)nodeIDs
        completion:(void (^)(SBProfileStateModel * _Nullable state, NSError * _Nullable error))completion;
+
+- (void)fetchManualNodeDetailWithID:(NSString *)nodeID
+                         completion:(void (^)(SBNodeModel * _Nullable node, NSDictionary * _Nullable fields, NSError * _Nullable error))completion;
+- (void)saveManualNodeWithID:(NSString * _Nullable)nodeID
+                        type:(NSString *)type
+                        name:(NSString *)name
+                      server:(NSString *)server
+                        port:(NSInteger)port
+                      fields:(NSDictionary *)fields
+                  completion:(void (^)(SBProfileStateModel * _Nullable state, BOOL saved, BOOL restarted, NSString * _Nullable warning, NSError * _Nullable error))completion;
 
 - (void)saveSubscriptionID:(NSString * _Nullable)subID
                       name:(NSString *)name

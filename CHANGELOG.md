@@ -2,6 +2,27 @@
 
 本文件依据清洗后的 Git 历史、提交信息以及各版本实际变更整理，按版本从新到旧排列。历史提交哈希为清洗后的哈希；每个版本的 annotated tag 指向对应提交。
 
+## v0.3.6 (2026-12-13)
+
+### 新增
+
+- App 节点页右上角菜单新增「手动添加节点」：先选择协议，再进入分组表单填写服务器、端口与协议专属字段；覆盖仓库支持的 10 种出站：VLESS、VMess、Trojan、Shadowsocks、Hysteria2、TUIC、Naive、AnyTLS、SOCKS、HTTP。
+- 表单由数据驱动 schema 渲染，支持文本、密码、数字、开关、单选、多行与说明行；传输层、TLS/Reality、Mux 等字段按协议与前置选择级联显隐。
+- daemon 新增 `GET /api/nodes/manual/detail?id=` 与 `POST /api/nodes/manual/save`；后端负责字段白名单、协议交叉校验、sing-box 配置构建与结构校验，错误通过 `field` 定位到表单字段。
+- 手动节点支持侧滑「编辑」与表单内删除；编辑时回填已有 outbound 字段。
+
+### 变更
+
+- 新增或编辑非选中节点只更新存储，不自动选中、不重写配置、不启动代理；编辑当前选中且运行中的节点会热重载一次。
+- 删除当前选中且运行中的手动节点时先停止核心，再删除并清空选择，不自动切换到其他节点。
+- Reality 未指定指纹时后端兜底 `chrome` 并开启 uTLS；VLESS `xtls-rprx-vision` 强制要求 TLS/Reality 且传输层为 TCP；Hysteria2 允许 `server_port` 与 `server_ports` 并存。
+- 新建节点表单左上角为「返回」，点击回到协议选择页重新选协议；退出整个添加流程统一使用协议选择页的「取消」。编辑已有节点仍为「取消」直接返回节点列表。
+- 版本声明升至 0.3.6。
+
+### 主要涉及
+
+`daemon/manual_node.go`、`daemon/manual_service.go`、`daemon/manual_node_test.go`、`daemon/store.go`、`daemon/api.go`、`app/SBNodeForm*.{h,m}`、`app/SBProtocolPickerViewController.{h,m}`、`app/SBFormOptionPickerViewController.{h,m}`、`app/SBNodesViewController.m`、`app/SBDaemonClient.{h,m}`。
+
 ## v0.3.5 (2026-12-12) - `45bfc72`
 
 ### 新增

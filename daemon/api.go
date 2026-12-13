@@ -133,6 +133,33 @@ func NewAPIHandler(svc *Service) http.Handler {
 		writeJSON(w, http.StatusOK, svc.NodeListView())
 	})
 
+	mux.HandleFunc("GET /api/nodes/manual/detail", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		detail, err := svc.ManualNodeDetailByID(id)
+		if err != nil {
+			writeManualError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, detail)
+	})
+
+	mux.HandleFunc("POST /api/nodes/manual/save", func(w http.ResponseWriter, r *http.Request) {
+		var req ManualNodeInput
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeManualError(w, http.StatusBadRequest, err)
+			return
+		}
+		result, err := svc.SaveManualNode(req)
+		if result != nil && result.Saved {
+			writeJSON(w, http.StatusOK, result)
+			return
+		}
+		if err == nil {
+			err = errors.New("保存手动节点失败")
+		}
+		writeManualError(w, http.StatusBadRequest, err)
+	})
+
 	mux.HandleFunc("POST /api/nodes/import", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Content string `json:"content"`
@@ -171,6 +198,15 @@ func NewAPIHandler(svc *Service) http.Handler {
 		}
 		if err := decodeJSONBody(r, &req); err != nil {
 			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if node, getErr := svc.Profiles().GetNode(req.ID); getErr == nil && node.SubID == ManualSubID {
+			result, err := svc.DeleteManualNode(req.ID)
+			if err != nil {
+				writeManualError(w, http.StatusBadRequest, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
 			return
 		}
 		state, err := svc.Profiles().DeleteNode(req.ID)
@@ -499,6 +535,15 @@ func writeError(w http.ResponseWriter, code int, err error) {
 	writeJSON(w, code, map[string]string{
 		"error": err.Error(),
 	})
+}
+
+func writeManualError(w http.ResponseWriter, code int, err error) {
+	payload := map[string]any{"error": err.Error()}
+	var fieldErr *manualFieldError
+	if errors.As(err, &fieldErr) && fieldErr.Field != "" {
+		payload["field"] = fieldErr.Field
+	}
+	writeJSON(w, code, payload)
 }
 
 func writeJSON(w http.ResponseWriter, code int, payload any) {

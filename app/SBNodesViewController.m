@@ -1,6 +1,9 @@
 #import "SBNodesViewController.h"
 #import "SBDaemonClient.h"
 #import "SBModels.h"
+#import "SBNodeFormSchema.h"
+#import "SBNodeFormViewController.h"
+#import "SBProtocolPickerViewController.h"
 #import "SBQRScannerViewController.h"
 #import "SBVPNDetector.h"
 
@@ -994,6 +997,9 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 	UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"导入代理 / 订阅"
 	                                                               message:@"支持扫码（自动区分节点与订阅）及全部主流协议链接"
 	                                                        preferredStyle:UIAlertControllerStyleActionSheet];
+	[sheet addAction:[UIAlertAction actionWithTitle:@"手动添加节点" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+		[self openManualNodePicker];
+	}]];
 	[sheet addAction:[UIAlertAction actionWithTitle:@"扫码识别链接" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
 		__weak typeof(self) weakSelf = self;
 		[SBQRScannerViewController presentFromViewController:self onNodeImported:^{
@@ -1035,6 +1041,42 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 		[self refreshProfilesAndStatus];
 		[self showToast:[NSString stringWithFormat:@"成功导入 %ld 个节点", (long)addedCount]];
 	}];
+}
+
+- (BOOL)isManualNode:(SBNodeModel *)node {
+	return [node.subID isEqualToString:kSBGroupManualID] || node.subID.length == 0;
+}
+
+- (void)openManualNodePicker {
+	SBProtocolPickerViewController *picker = [[SBProtocolPickerViewController alloc] init];
+	__weak typeof(self) weakSelf = self;
+	__weak SBProtocolPickerViewController *weakPicker = picker;
+	picker.onProtocolSelected = ^(SBNodeFormProtocol *protocol) {
+		__strong typeof(weakSelf) strongSelf = weakSelf;
+		SBNodeFormViewController *form = [[SBNodeFormViewController alloc] initWithProtocol:protocol];
+		form.onSaved = ^{
+			[strongSelf refreshProfilesAndStatus];
+		};
+		[weakPicker.navigationController pushViewController:form animated:YES];
+	};
+	UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:picker];
+	[self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)openEditorForNode:(SBNodeModel *)node {
+	SBNodeFormProtocol *protocol = [SBNodeFormSchema protocolForType:node.type];
+	if (!protocol) {
+		[self showErrorAlert:[NSString stringWithFormat:@"暂不支持编辑 %@ 协议的节点", node.type]];
+		return;
+	}
+	__weak typeof(self) weakSelf = self;
+	SBNodeFormViewController *form = [[SBNodeFormViewController alloc] initWithProtocol:protocol nodeID:node.nodeID];
+	form.onSaved = ^{
+		__strong typeof(weakSelf) strongSelf = weakSelf;
+		[strongSelf refreshProfilesAndStatus];
+	};
+	UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:form];
+	[self presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)openManualImportModal {
@@ -1134,6 +1176,17 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 		completionHandler(YES);
 	}];
 	detailAction.backgroundColor = [UIColor systemBlueColor];
+
+	if ([self isManualNode:node]) {
+		UIContextualAction *editAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+		                                                                          title:@"编辑"
+		                                                                        handler:^(UIContextualAction * _Nonnull action, UIView * _Nonnull sourceView, void (^ _Nonnull completionHandler)(BOOL)) {
+			[self openEditorForNode:node];
+			completionHandler(YES);
+		}];
+		editAction.backgroundColor = [UIColor systemOrangeColor];
+		return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, editAction, detailAction]];
+	}
 
 	return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, detailAction]];
 }

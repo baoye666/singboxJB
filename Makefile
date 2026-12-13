@@ -9,6 +9,12 @@ APPLICATION_NAME = SingBoxJB
 SingBoxJB_FILES = \
 	app/main.m \
 	app/SBModels.m \
+	app/SBNodeFormModels.m \
+	app/SBNodeFormSchema.m \
+	app/SBNodeFormCells.m \
+	app/SBNodeFormViewController.m \
+	app/SBProtocolPickerViewController.m \
+	app/SBFormOptionPickerViewController.m \
 	app/SBAppDelegate.m \
 	app/SBDaemonClient.m \
 	app/SBVPNDetector.m \
