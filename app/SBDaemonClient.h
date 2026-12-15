@@ -12,6 +12,15 @@ FOUNDATION_EXPORT NSString * const SBDaemonErrorFieldKey;
 
 - (void)fetchStatus:(void (^)(SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
 - (void)fetchTrafficWithCompletion:(void (^)(SBTrafficModel * _Nullable traffic, NSError * _Nullable error))completion;
+
+/// 获取连接监控快照。返回的任务可用于页面退出或 App 进入后台时取消请求。
+- (NSURLSessionDataTask * _Nullable)fetchConnectionsWithCompletion:(void (^)(SBConnectionsSnapshotModel * _Nullable snapshot, NSError * _Nullable error))completion;
+/// 断开单条连接（DELETE /api/connections/{id}）。返回的任务可取消。
+- (NSURLSessionDataTask * _Nullable)disconnectConnectionWithID:(NSString *)connectionID
+                                                   completion:(void (^)(BOOL success, NSError * _Nullable error))completion;
+/// 断开全部连接（DELETE /api/connections），不会停止代理。返回的任务可取消。
+- (NSURLSessionDataTask * _Nullable)disconnectAllConnectionsWithCompletion:(void (^)(BOOL success, NSError * _Nullable error))completion;
+
 - (void)startServiceForce:(BOOL)force
                completion:(void (^)(SBStatusModel * _Nullable status, NSArray<NSString *> * _Nullable conflictInterfaces, NSError * _Nullable error))completion;
 - (void)stopServiceWithCompletion:(void (^)(SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
@@ -36,8 +45,16 @@ FOUNDATION_EXPORT NSString * const SBDaemonErrorFieldKey;
 - (void)pingNodes:(NSArray<NSString *> * _Nullable)nodeIDs
        completion:(void (^)(SBProfileStateModel * _Nullable state, NSError * _Nullable error))completion;
 
+/// 启动异步测速任务。若已有任务在跑（HTTP 409），conflict=YES 且返回该任务快照，error=nil。
+- (void)startPingJobWithNodeIDs:(NSArray<NSString *> *)nodeIDs
+                     completion:(void (^)(SBNodePingJobModel * _Nullable job, BOOL conflict, NSError * _Nullable error))completion;
+- (void)fetchPingJobWithID:(NSString *)jobID
+                completion:(void (^)(SBNodePingJobModel * _Nullable job, NSError * _Nullable error))completion;
+- (void)cancelPingJobWithID:(NSString *)jobID
+                 completion:(void (^)(SBNodePingJobModel * _Nullable job, NSError * _Nullable error))completion;
+
 - (void)fetchManualNodeDetailWithID:(NSString *)nodeID
-                         completion:(void (^)(SBNodeModel * _Nullable node, NSDictionary * _Nullable fields, NSError * _Nullable error))completion;
+                         completion:(void (^)(SBNodeModel * _Nullable node, NSDictionary * _Nullable fields, BOOL editable, NSArray<NSString *> * _Nullable unsupportedFields, NSError * _Nullable error))completion;
 - (void)saveManualNodeWithID:(NSString * _Nullable)nodeID
                         type:(NSString *)type
                         name:(NSString *)name
@@ -45,6 +62,14 @@ FOUNDATION_EXPORT NSString * const SBDaemonErrorFieldKey;
                         port:(NSInteger)port
                       fields:(NSDictionary *)fields
                   completion:(void (^)(SBProfileStateModel * _Nullable state, BOOL saved, BOOL restarted, NSString * _Nullable warning, NSError * _Nullable error))completion;
+
+/// 克隆任意节点为手动节点（不改变选择、模式、配置，也不启动内核）。
+- (void)cloneNodeWithID:(NSString *)nodeID
+             completion:(void (^)(SBNodeModel * _Nullable clonedNode, SBProfileStateModel * _Nullable state, SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
+
+/// 获取节点分享内容；返回内容包含节点密钥，仅可保存在内存中。
+- (void)fetchNodeShareWithID:(NSString *)nodeID
+                  completion:(void (^)(NSDictionary * _Nullable share, NSError * _Nullable error))completion;
 
 - (void)saveSubscriptionID:(NSString * _Nullable)subID
                       name:(NSString *)name

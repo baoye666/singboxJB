@@ -38,6 +38,39 @@ NS_ASSUME_NONNULL_BEGIN
 + (instancetype)fromDictionary:(NSDictionary *)dict;
 @end
 
+/// 单条活跃连接（/api/connections）。不包含源地址、进程路径等敏感字段。
+@interface SBConnectionModel : NSObject
+@property (nonatomic, copy) NSString *connectionID;
+@property (nonatomic, copy) NSString *host;
+@property (nonatomic, copy) NSString *destinationIP;
+@property (nonatomic, assign) NSInteger destinationPort;
+@property (nonatomic, copy) NSString *network;
+@property (nonatomic, copy) NSString *rule;
+@property (nonatomic, copy) NSString *ruleAction;
+@property (nonatomic, copy) NSString *outbound;
+@property (nonatomic, copy) NSString *outboundTag;
+@property (nonatomic, copy) NSArray<NSString *> *chain;
+@property (nonatomic, assign) int64_t uploadBytes;
+@property (nonatomic, assign) int64_t downloadBytes;
+@property (nonatomic, copy) NSString *startedAt;
+@property (nonatomic, assign) int64_t durationMS;
++ (instancetype)fromDictionary:(NSDictionary *)dict;
+- (BOOL)isProxyConnection;
+- (BOOL)isDirectConnection;
+@end
+
+/// /api/connections 快照：内核状态、流量与当前活跃连接。
+@interface SBConnectionsSnapshotModel : NSObject
+@property (nonatomic, assign) BOOL running;
+@property (nonatomic, copy) NSString *activeNodeID;
+@property (nonatomic, copy) NSString *activeNodeName;
+@property (nonatomic, copy) NSString *activeNodeType;
+@property (nonatomic, strong) SBTrafficModel *traffic;
+@property (nonatomic, copy) NSString *connectionsError;
+@property (nonatomic, copy) NSArray<SBConnectionModel *> *connections;
++ (instancetype)fromDictionary:(NSDictionary *)dict;
+@end
+
 @interface SBLogEntryModel : NSObject
 @property (nonatomic, assign) uint64_t seq;
 @property (nonatomic, copy) NSString *timestamp;
@@ -68,6 +101,17 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSInteger latencyMs;
 @property (nonatomic, copy) NSString *latencyError;
 + (instancetype)fromDictionary:(NSDictionary *)dict;
+@end
+
+/// 异步测速任务快照（/api/nodes/ping/jobs）。
+@interface SBNodePingJobModel : NSObject
+@property (nonatomic, copy) NSString *jobID;
+@property (nonatomic, copy) NSString *status;
+@property (nonatomic, assign) NSInteger total;
+@property (nonatomic, assign) NSInteger done;
+@property (nonatomic, copy) NSDictionary<NSString *, NSDictionary *> *results;
++ (instancetype)fromDictionary:(NSDictionary *)dict;
+- (BOOL)isRunning;
 @end
 
 @interface SBRoutingRuleModel : NSObject

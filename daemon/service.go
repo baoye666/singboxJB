@@ -282,9 +282,11 @@ type Service struct {
 	logPath    string
 	logs       *LogStore
 	profiles   *ProfileStore
+	pingJobs   *pingJobManager
 	ruleMgr    *RuleResourceManager
 	dnsMgr     *SystemDNSManager
 	traffic    *TrafficStats
+	clash      *clashRuntime
 
 	running       bool
 	instance      *box.Box
@@ -329,6 +331,9 @@ func NewService(dataDir, logDir string) (*Service, error) {
 		dnsMgr:     dnsMgr,
 		traffic:    NewTrafficStats(dataDir),
 	}
+	svc.pingJobs = newPingJobManager(func(results map[string]LatencyResult) {
+		profiles.UpdateLatencies(results)
+	})
 	if _, err := svc.EnsureConfig(); err != nil {
 		logs.AppendSystem("warn", "init default config warning: "+err.Error())
 	}
@@ -692,6 +697,30 @@ func (s *Service) NodeListView() NodeListView {
 	}
 }
 
+// startBoxInstance 使用给定 options 创建并启动内核，同时挂载流量统计；失败时清理本次创建的资源。
+func (s *Service) startBoxInstance(options option.Options, trafficNodeID, trafficNodeName string) (*box.Box, context.CancelFunc, error) {
+	runCtx, cancel := context.WithCancel(service.ExtendContext(newBoxContext()))
+	instance, err := box.New(box.Options{
+		Context:           runCtx,
+		Options:           options,
+		PlatformLogWriter: s.logs,
+	})
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+
+	// 挂载流量统计：此时 router 已创建且尚未转发任何流量，无并发风险。
+	s.traffic.Attach(instance.Router(), trafficNodeID, trafficNodeName)
+	if err := instance.Start(); err != nil {
+		cancel()
+		_ = instance.Close()
+		s.traffic.Detach()
+		return nil, nil, err
+	}
+	return instance, cancel, nil
+}
+
 // Start 读取（或可选保存并）启动 sing-box 内核；若检测到外部系统 VPN 且未指定 force，则拒绝启动。
 func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, error) {
 	var raw []byte
@@ -772,32 +801,31 @@ func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, erro
 		}
 	}
 
-	s.logs.AppendSystem("info", "starting sing-box core...")
-	runCtx, cancel := context.WithCancel(service.ExtendContext(newBoxContext()))
-	instance, err := box.New(box.Options{
-		Context:           runCtx,
-		Options:           options,
-		PlatformLogWriter: s.logs,
-	})
-	if err != nil {
-		cancel()
-		s.lastError = err.Error()
-		s.mu.Unlock()
-		s.logs.AppendSystem("error", "create sing-box failed: "+err.Error())
-		return s.Status(), err
+	// 连接监控始终由守护进程在内存中注入：仅监听回环地址、每次启动使用随机密钥，
+	// 并覆盖自定义配置中可能存在的对外 Clash API；注入失败时退回无监控配置。
+	clearClashAPIOptions(&options)
+	var rt *clashRuntime
+	var rtErr error
+	rt, rtErr = newClashRuntime()
+	if rtErr != nil {
+		s.logs.AppendSystem("warn", "connection monitor init failed: "+rtErr.Error())
+	} else {
+		applyClashAPIOptions(&options, rt)
 	}
 
-	// 挂载流量统计：此时 router 已创建且尚未转发任何流量，无并发风险。
-	s.traffic.Attach(instance.Router(), trafficNodeID, trafficNodeName)
-
-	if err := instance.Start(); err != nil {
-		cancel()
-		_ = instance.Close()
-		s.traffic.Detach()
-		s.lastError = err.Error()
+	s.logs.AppendSystem("info", "starting sing-box core...")
+	instance, cancel, startErr := s.startBoxInstance(options, trafficNodeID, trafficNodeName)
+	if startErr != nil && rt != nil {
+		s.logs.AppendSystem("warn", "connection monitor failed to start, retrying without it: "+startErr.Error())
+		rt = nil
+		clearClashAPIOptions(&options)
+		instance, cancel, startErr = s.startBoxInstance(options, trafficNodeID, trafficNodeName)
+	}
+	if startErr != nil {
+		s.lastError = startErr.Error()
 		s.mu.Unlock()
-		s.logs.AppendSystem("error", "start sing-box failed: "+err.Error())
-		return s.Status(), err
+		s.logs.AppendSystem("error", "start sing-box failed: "+startErr.Error())
+		return s.Status(), startErr
 	}
 
 	ownTun := ""
@@ -807,6 +835,7 @@ func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, erro
 
 	s.instance = instance
 	s.cancel = cancel
+	s.clash = rt
 	s.running = true
 	s.startedAt = time.Now()
 	s.activeTunName = ownTun
@@ -838,6 +867,7 @@ func (s *Service) Stop() error {
 	cancel := s.cancel
 	s.instance = nil
 	s.cancel = nil
+	s.clash = nil
 	s.running = false
 	s.startedAt = time.Time{}
 	s.activeTunName = ""

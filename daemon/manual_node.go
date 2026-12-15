@@ -27,9 +27,12 @@ type ManualNodeInput struct {
 }
 
 // ManualNodeDetail 用于编辑时回填表单；node 不含 outbound/raw_uri，避免把密钥再暴露一份。
+// Editable 为 false 表示节点含表单无法表示的字段，App 应禁用编辑以免保存时丢字段。
 type ManualNodeDetail struct {
-	Node   ManualNodeSummary `json:"node"`
-	Fields map[string]any    `json:"fields"`
+	Node              ManualNodeSummary `json:"node"`
+	Fields            map[string]any    `json:"fields"`
+	Editable          bool              `json:"editable"`
+	UnsupportedFields []string          `json:"unsupported_fields"`
 }
 
 // ManualNodeSummary 是手动节点编辑页需要的节点元信息。
@@ -1256,13 +1259,27 @@ func ManualFieldsForNode(node Node) (ManualNodeDetail, error) {
 	if err := json.Unmarshal(node.Outbound, &outbound); err != nil {
 		return ManualNodeDetail{}, fmt.Errorf("节点配置损坏: %w", err)
 	}
+	unsupported := manualUnsupportedOutboundFields(node, outbound)
 	return ManualNodeDetail{
 		Node: ManualNodeSummary{
 			ID: node.ID, SubID: node.SubID, GroupName: node.GroupName, Name: node.Name,
 			Type: node.Type, Server: node.Server, Port: node.Port, LatencyMs: node.LatencyMs,
 		},
-		Fields: ManualFieldsFromOutbound(node.Type, outbound),
+		Fields:            ManualFieldsFromOutbound(node.Type, outbound),
+		Editable:          len(unsupported) == 0,
+		UnsupportedFields: unsupported,
 	}, nil
+}
+
+// manualUnsupportedOutboundFields 比较节点原始 outbound 与按表单字段重新构建的
+// outbound，返回表单无法保留的字段路径。
+func manualUnsupportedOutboundFields(node Node, outbound map[string]any) []string {
+	fields := ManualFieldsFromOutbound(node.Type, outbound)
+	rebuilt, err := BuildManualOutbound(node.Type, node.Server, node.Port, fields)
+	if err != nil {
+		return []string{"outbound"}
+	}
+	return diffJSONFieldPaths(canonicalJSONValue(outbound), canonicalJSONValue(rebuilt))
 }
 
 // manualNodeFromInput 构建用于校验与入库的 Node。

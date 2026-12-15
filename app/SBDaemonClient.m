@@ -29,11 +29,11 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 	return self;
 }
 
-- (void)requestPath:(NSString *)path
-             method:(NSString *)method
-           jsonBody:(NSDictionary * _Nullable)bodyDict
-            timeout:(NSTimeInterval)timeout
-         completion:(void (^)(NSDictionary * _Nullable json, NSError * _Nullable error))completion {
+- (NSURLSessionDataTask * _Nullable)requestPath:(NSString *)path
+                                        method:(NSString *)method
+                                      jsonBody:(NSDictionary * _Nullable)bodyDict
+                                       timeout:(NSTimeInterval)timeout
+                                    completion:(void (^)(NSDictionary * _Nullable json, NSError * _Nullable error))completion {
 	NSURL *url = [NSURL URLWithString:[kDaemonBaseURL stringByAppendingString:path]];
 	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
 	                                                 cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
@@ -46,7 +46,7 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 			dispatch_async(dispatch_get_main_queue(), ^{
 				completion(nil, encodeErr);
 			});
-			return;
+			return nil;
 		}
 		req.HTTPBody = data;
 		[req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
@@ -103,6 +103,7 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 		});
 	}];
 	[task resume];
+	return task;
 }
 
 - (SBStatusModel *)statusFromDict:(NSDictionary *)dict {
@@ -140,6 +141,48 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 			return;
 		}
 		completion([SBTrafficModel fromDictionary:json], nil);
+	}];
+}
+
+- (NSURLSessionDataTask * _Nullable)fetchConnectionsWithCompletion:(void (^)(SBConnectionsSnapshotModel * _Nullable, NSError * _Nullable))completion {
+	return [self requestPath:@"/api/connections" method:@"GET" jsonBody:nil timeout:4.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, error);
+			return;
+		}
+		completion([SBConnectionsSnapshotModel fromDictionary:json], nil);
+	}];
+}
+
+- (NSURLSessionDataTask * _Nullable)disconnectConnectionWithID:(NSString *)connectionID
+                                                   completion:(void (^)(BOOL, NSError * _Nullable))completion {
+	if (connectionID.length == 0) {
+		NSError *err = [NSError errorWithDomain:@"SingBoxJB"
+		                                   code:-1
+		                               userInfo:@{NSLocalizedDescriptionKey: @"无效的连接 id"}];
+		dispatch_async(dispatch_get_main_queue(), ^{
+			completion(NO, err);
+		});
+		return nil;
+	}
+	NSString *encoded = [connectionID stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLPathAllowedCharacterSet]] ?: @"";
+	NSString *path = [NSString stringWithFormat:@"/api/connections/%@", encoded];
+	return [self requestPath:path method:@"DELETE" jsonBody:nil timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error) {
+			completion(NO, error);
+			return;
+		}
+		completion([json[@"ok"] boolValue], nil);
+	}];
+}
+
+- (NSURLSessionDataTask * _Nullable)disconnectAllConnectionsWithCompletion:(void (^)(BOOL, NSError * _Nullable))completion {
+	return [self requestPath:@"/api/connections" method:@"DELETE" jsonBody:nil timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error) {
+			completion(NO, error);
+			return;
+		}
+		completion([json[@"ok"] boolValue], nil);
 	}];
 }
 
@@ -289,19 +332,98 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 	}];
 }
 
+- (SBNodePingJobModel *)pingJobFromJSON:(NSDictionary * _Nullable)json {
+	NSDictionary *jobDict = [json[@"job"] isKindOfClass:[NSDictionary class]] ? json[@"job"] : nil;
+	return jobDict ? [SBNodePingJobModel fromDictionary:jobDict] : nil;
+}
+
+- (NSError *)invalidPingJobResponseError {
+	return [NSError errorWithDomain:@"SingBoxJB"
+	                           code:-1
+	                       userInfo:@{NSLocalizedDescriptionKey: @"测速服务响应格式异常"}];
+}
+
+- (void)startPingJobWithNodeIDs:(NSArray<NSString *> *)nodeIDs
+                     completion:(void (^)(SBNodePingJobModel * _Nullable, BOOL, NSError * _Nullable))completion {
+	NSDictionary *body = @{@"node_ids": nodeIDs ?: @[]};
+	[self requestPath:@"/api/nodes/ping/jobs" method:@"POST" jsonBody:body timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		SBNodePingJobModel *job = [self pingJobFromJSON:json];
+		if (error) {
+			if (error.code == 409 && job != nil) {
+				completion(job, YES, nil);
+				return;
+			}
+			completion(job, NO, error);
+			return;
+		}
+		if (!job) {
+			completion(nil, NO, [self invalidPingJobResponseError]);
+			return;
+		}
+		completion(job, NO, nil);
+	}];
+}
+
+- (void)fetchPingJobWithID:(NSString *)jobID
+                completion:(void (^)(SBNodePingJobModel * _Nullable, NSError * _Nullable))completion {
+	NSString *encoded = [jobID stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLPathAllowedCharacterSet]] ?: @"";
+	NSString *path = [NSString stringWithFormat:@"/api/nodes/ping/jobs/%@", encoded];
+	[self requestPath:path method:@"GET" jsonBody:nil timeout:10.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error) {
+			completion(nil, error);
+			return;
+		}
+		SBNodePingJobModel *job = [self pingJobFromJSON:json];
+		if (!job) {
+			completion(nil, [self invalidPingJobResponseError]);
+			return;
+		}
+		completion(job, nil);
+	}];
+}
+
+- (void)cancelPingJobWithID:(NSString *)jobID
+                 completion:(void (^)(SBNodePingJobModel * _Nullable, NSError * _Nullable))completion {
+	NSString *encoded = [jobID stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLPathAllowedCharacterSet]] ?: @"";
+	NSString *path = [NSString stringWithFormat:@"/api/nodes/ping/jobs/%@/cancel", encoded];
+	[self requestPath:path method:@"POST" jsonBody:@{} timeout:10.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error) {
+			completion(nil, error);
+			return;
+		}
+		SBNodePingJobModel *job = [self pingJobFromJSON:json];
+		if (!job) {
+			completion(nil, [self invalidPingJobResponseError]);
+			return;
+		}
+		completion(job, nil);
+	}];
+}
+
 - (void)fetchManualNodeDetailWithID:(NSString *)nodeID
-                         completion:(void (^)(SBNodeModel * _Nullable node, NSDictionary * _Nullable fields, NSError * _Nullable error))completion {
+                         completion:(void (^)(SBNodeModel * _Nullable node, NSDictionary * _Nullable fields, BOOL editable, NSArray<NSString *> * _Nullable unsupportedFields, NSError * _Nullable error))completion {
 	NSString *encoded = [nodeID stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
 	NSString *path = [NSString stringWithFormat:@"/api/nodes/manual/detail?id=%@", encoded];
 	[self requestPath:path method:@"GET" jsonBody:nil timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
 		if (error || !json) {
-			completion(nil, nil, error);
+			completion(nil, nil, NO, nil, error);
 			return;
 		}
 		NSDictionary *nodeDict = [json[@"node"] isKindOfClass:[NSDictionary class]] ? json[@"node"] : nil;
 		NSDictionary *fields = [json[@"fields"] isKindOfClass:[NSDictionary class]] ? json[@"fields"] : @{};
 		SBNodeModel *node = nodeDict ? [SBNodeModel fromDictionary:nodeDict] : nil;
-		completion(node, fields, nil);
+		// 兼容不返回 editable 的旧守护进程：缺省视为可编辑。
+		BOOL editable = json[@"editable"] != nil ? [json[@"editable"] boolValue] : YES;
+		NSMutableArray<NSString *> *unsupported = [NSMutableArray array];
+		id rawUnsupported = json[@"unsupported_fields"];
+		if ([rawUnsupported isKindOfClass:[NSArray class]]) {
+			for (id item in (NSArray *)rawUnsupported) {
+				if ([item isKindOfClass:[NSString class]]) {
+					[unsupported addObject:item];
+				}
+			}
+		}
+		completion(node, fields, editable, unsupported, nil);
 	}];
 }
 
@@ -325,6 +447,30 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 		BOOL restarted = [json[@"restarted"] boolValue];
 		NSString *warning = [json[@"warning"] isKindOfClass:[NSString class]] && ((NSString *)json[@"warning"]).length > 0 ? json[@"warning"] : nil;
 		completion(state, saved, restarted, warning, error);
+	}];
+}
+
+- (void)cloneNodeWithID:(NSString *)nodeID
+             completion:(void (^)(SBNodeModel * _Nullable, SBProfileStateModel * _Nullable, SBStatusModel * _Nullable, NSError * _Nullable))completion {
+	[self requestPath:@"/api/nodes/clone" method:@"POST" jsonBody:@{@"id": nodeID ?: @""} timeout:20.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		NSDictionary *nodeDict = [json[@"node"] isKindOfClass:[NSDictionary class]] ? json[@"node"] : nil;
+		SBNodeModel *cloned = nodeDict ? [SBNodeModel fromDictionary:nodeDict] : nil;
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		SBStatusModel *status = [json[@"status"] isKindOfClass:[NSDictionary class]] ? [self statusFromDict:json[@"status"]] : nil;
+		completion(cloned, state, status, error);
+	}];
+}
+
+- (void)fetchNodeShareWithID:(NSString *)nodeID
+                  completion:(void (^)(NSDictionary * _Nullable, NSError * _Nullable))completion {
+	NSString *encoded = [nodeID stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
+	NSString *path = [NSString stringWithFormat:@"/api/nodes/share?id=%@", encoded];
+	[self requestPath:path method:@"GET" jsonBody:nil timeout:10.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, error);
+			return;
+		}
+		completion(json, nil);
 	}];
 }
 

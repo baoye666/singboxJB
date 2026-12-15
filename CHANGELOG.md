@@ -2,6 +2,32 @@
 
 本文件依据清洗后的 Git 历史、提交信息以及各版本实际变更整理，按版本从新到旧排列。历史提交哈希为清洗后的哈希；每个版本的 annotated tag 指向对应提交。
 
+## v0.3.7 (2026-12-15)
+
+### 新增
+
+- 节点页批量并发测速：支持当前分组或全部节点，新增异步测速任务 API（`POST /api/nodes/ping/jobs`、`GET /api/nodes/ping/jobs/{id}`、`POST /api/nodes/ping/jobs/{id}/cancel`）；后端并发 6、单次超时 3 秒、仅超时重试一次、任务硬超时 180 秒，结果仅在任务结束或取消时写回延迟。
+- 节点列表支持「默认顺序 / 延迟升序」排序：成功按延迟升序，未测速与失败排在末尾；仅影响展示，不改变订阅顺序、节点 ID、当前选择或配置文件。
+- 节点克隆与分享：新增 `POST /api/nodes/clone` 与 `GET /api/nodes/share`；任意节点可克隆为手动节点（默认名称「原名 - 副本」，不自动选中、不切换模式、不启停核心）；10 种协议优先生成标准分享 URI，无法无损表达时回退单节点 sing-box JSON。
+- App 节点侧滑新增「克隆」与「分享」；分享页支持复制链接、本地生成二维码并通过系统分享面板保存或分享。二维码由内置的纯 CPU 编码器（MIT 许可的 qrcodegen）渲染，不依赖 GPU/CoreImage；链接与二维码仅在内存中处理，不写盘、不打印日志。
+- 实时连接与流量监控：新增 `GET /api/connections`、`DELETE /api/connections` 与 `DELETE /api/connections/{id}`；daemon 在核心启动时将 Clash API 严格绑定到 `127.0.0.1` 并使用每次启动随机生成的密钥，App 只访问 daemon 的聚合接口。
+- App 新增第五个「连接」标签页：显示代理/直连实时速率与会话累计流量、活跃连接（目标、端口、命中规则、出站、连接时长与流量），支持关键词搜索、全部/代理/直连筛选、单条断开与全部断开；页面不可见或 App 进入后台时停止轮询并取消在途请求。
+
+### 修复
+
+- 修复分享页点击「保存/分享二维码」闪退：系统分享面板为「隔空投送」等生成图标时会创建 `CIContext`，App 缺少 `com.apple.security.iokit-user-client-class` 权限导致 `IOSurfaceRootUserClient`、`AGXDeviceUserClient` 被内核拒绝，Metal 无可用渲染器并在 GLContext 初始化时崩溃。已在 `entitlements/app.plist` 补充这两个 IOKit user client 授权，保留系统原生分享面板与隔空投送，不再通过排除 AirDrop 规避。
+
+### 变更
+
+- 手动节点详情接口新增 `editable` 与 `unsupported_fields`；克隆节点若包含表单无法表达的字段，则禁止通过表单编辑并提示，避免保存时丢失字段。
+- 连接监控在配置校验后以内存覆盖方式注入，不写入 `config.json` 或日志；若带监控启动失败会自动重试一次无监控配置，避免影响代理启动。
+- 保持 v0.3.5 控制中心启停与长按切节点、v0.3.6 手动节点表单兼容；控制中心源码未改动。
+- 版本声明升至 0.3.7（`control`、App 与 CC 的 Info.plist、资源 User-Agent）。
+
+### 主要涉及
+
+`daemon/ping_job.go`、`daemon/node_share.go`、`daemon/clash_runtime.go`、`daemon/manual_node.go`、`daemon/manual_service.go`、`daemon/service.go`、`daemon/api.go`、`daemon/store.go`、`app/SBConnectionsViewController.{h,m}`、`app/SBNodeShareViewController.{h,m}`、`app/SBQRCodeEncoder.{h,m}`、`app/third_party/qrcodegen/{qrcodegen.c,qrcodegen.h}`、`app/SBNodesViewController.m`、`app/SBDaemonClient.{h,m}`、`app/SBModels.{h,m}`、`app/SBAppDelegate.m`、`entitlements/app.plist`、`Makefile`。
+
 ## v0.3.6 (2026-12-13)
 
 ### 新增

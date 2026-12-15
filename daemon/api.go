@@ -22,6 +22,36 @@ func NewAPIHandler(svc *Service) http.Handler {
 		writeJSON(w, http.StatusOK, svc.Traffic().Snapshot())
 	})
 
+	// 活跃连接：App 只访问守护进程，Clash API 的地址与随机密钥始终留在守护进程内存中。
+	mux.HandleFunc("GET /api/connections", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+		writeJSON(w, http.StatusOK, svc.ConnectionsSnapshot())
+	})
+
+	mux.HandleFunc("DELETE /api/connections", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if err := svc.DisconnectAllConnections(); err != nil {
+			writeConnectionsError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("DELETE /api/connections/{id}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		id := r.PathValue("id")
+		if !isValidClashConnectionID(id) {
+			writeError(w, http.StatusBadRequest, errors.New("无效的连接 id"))
+			return
+		}
+		if err := svc.DisconnectConnection(id); err != nil {
+			writeConnectionsError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
 		cfg, err := svc.ReadConfig()
 		if err != nil {
@@ -160,6 +190,34 @@ func NewAPIHandler(svc *Service) http.Handler {
 		writeManualError(w, http.StatusBadRequest, err)
 	})
 
+	mux.HandleFunc("POST /api/nodes/clone", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		result, err := svc.CloneNode(req.ID)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	})
+
+	mux.HandleFunc("GET /api/nodes/share", func(w http.ResponseWriter, r *http.Request) {
+		result, err := svc.ShareNodeByID(r.URL.Query().Get("id"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		// 分享内容包含节点密钥，禁止任何本地缓存或代理缓存。
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+		writeJSON(w, http.StatusOK, result)
+	})
+
 	mux.HandleFunc("POST /api/nodes/import", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Content string `json:"content"`
@@ -274,6 +332,49 @@ func NewAPIHandler(svc *Service) http.Handler {
 			"results": results,
 			"state":   updated,
 		})
+	})
+
+	mux.HandleFunc("POST /api/nodes/ping/jobs", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			NodeIDs []string `json:"node_ids"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		snapshot := svc.Profiles().Snapshot()
+		targets, err := selectPingTargets(snapshot.Nodes, req.NodeIDs)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		job, conflict := svc.StartPingJob(targets)
+		if conflict {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": "已有测速任务正在进行",
+				"job":   job,
+			})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+	})
+
+	mux.HandleFunc("GET /api/nodes/ping/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		job, ok := svc.PingJobByID(r.PathValue("id"))
+		if !ok {
+			writeError(w, http.StatusNotFound, errors.New("测速任务不存在或已过期"))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"job": job})
+	})
+
+	mux.HandleFunc("POST /api/nodes/ping/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		job, ok := svc.CancelPingJob(r.PathValue("id"))
+		if !ok {
+			writeError(w, http.StatusNotFound, errors.New("测速任务不存在或已过期"))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"job": job})
 	})
 
 	mux.HandleFunc("POST /api/subscriptions/save", func(w http.ResponseWriter, r *http.Request) {
@@ -535,6 +636,16 @@ func writeError(w http.ResponseWriter, code int, err error) {
 	writeJSON(w, code, map[string]string{
 		"error": err.Error(),
 	})
+}
+
+func writeConnectionsError(w http.ResponseWriter, err error) {
+	code := http.StatusInternalServerError
+	if errors.Is(err, errConnectionsCoreStopped) {
+		code = http.StatusConflict
+	} else if errors.Is(err, errConnectionsUnavailable) {
+		code = http.StatusServiceUnavailable
+	}
+	writeError(w, code, err)
 }
 
 func writeManualError(w http.ResponseWriter, code int, err error) {

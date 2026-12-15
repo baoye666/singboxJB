@@ -47,8 +47,17 @@ func (s *Service) SaveManualNode(in ManualNodeInput) (*ManualSaveResult, error) 
 	}
 	node = valid[0]
 	if node.ID != "" {
-		if existing, getErr := s.profiles.GetNode(node.ID); getErr == nil && existing.SubID != ManualSubID {
-			return nil, manualFieldErr("id", "仅手动导入的节点支持编辑")
+		if existing, getErr := s.profiles.GetNode(node.ID); getErr == nil {
+			if existing.SubID != ManualSubID {
+				return nil, manualFieldErr("id", "仅手动导入的节点支持编辑")
+			}
+			existingDetail, existingErr := ManualFieldsForNode(existing)
+			if existingErr != nil {
+				return nil, existingErr
+			}
+			if !existingDetail.Editable {
+				return nil, manualFieldErr("", "该节点包含手动表单不支持的字段，无法编辑")
+			}
 		}
 	}
 

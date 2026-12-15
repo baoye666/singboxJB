@@ -1173,7 +1173,7 @@ func fetchBytesWithTransport(ctx context.Context, targetURL string, transport *h
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "SingBoxJB/0.3.6")
+	req.Header.Set("User-Agent", "SingBoxJB/0.3.7")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -1207,7 +1207,7 @@ func downloadToFileWithTransport(ctx context.Context, targetURL, destPath string
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "SingBoxJB/0.3.6")
+	req.Header.Set("User-Agent", "SingBoxJB/0.3.7")
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

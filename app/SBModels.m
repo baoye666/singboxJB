@@ -49,6 +49,73 @@ static NSString *SBStr(id obj) {
 
 @end
 
+@implementation SBConnectionModel
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+	SBConnectionModel *m = [[SBConnectionModel alloc] init];
+	m.connectionID = SBStr(dict[@"id"]);
+	m.host = SBStr(dict[@"host"]);
+	m.destinationIP = SBStr(dict[@"destination_ip"]);
+	m.destinationPort = [dict[@"destination_port"] integerValue];
+	m.network = SBStr(dict[@"network"]);
+	m.rule = SBStr(dict[@"rule"]);
+	m.ruleAction = SBStr(dict[@"rule_action"]);
+	m.outbound = SBStr(dict[@"outbound"]);
+	m.outboundTag = SBStr(dict[@"outbound_tag"]);
+	m.uploadBytes = [dict[@"upload_bytes"] longLongValue];
+	m.downloadBytes = [dict[@"download_bytes"] longLongValue];
+	m.startedAt = SBStr(dict[@"started_at"]);
+	m.durationMS = [dict[@"duration_ms"] longLongValue];
+
+	NSMutableArray<NSString *> *chain = [NSMutableArray array];
+	id rawChain = dict[@"chain"];
+	if ([rawChain isKindOfClass:[NSArray class]]) {
+		for (id item in (NSArray *)rawChain) {
+			if ([item isKindOfClass:[NSString class]]) {
+				[chain addObject:item];
+			}
+		}
+	}
+	m.chain = chain;
+	return m;
+}
+
+- (BOOL)isProxyConnection {
+	return [self.outboundTag isEqualToString:@"proxy"];
+}
+
+- (BOOL)isDirectConnection {
+	return [self.outboundTag isEqualToString:@"direct"];
+}
+
+@end
+
+@implementation SBConnectionsSnapshotModel
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+	SBConnectionsSnapshotModel *m = [[SBConnectionsSnapshotModel alloc] init];
+	m.running = [dict[@"running"] boolValue];
+	m.activeNodeID = SBStr(dict[@"active_node_id"]);
+	m.activeNodeName = SBStr(dict[@"active_node_name"]);
+	m.activeNodeType = SBStr(dict[@"active_node_type"]);
+	m.traffic = [dict[@"traffic"] isKindOfClass:[NSDictionary class]]
+		? [SBTrafficModel fromDictionary:dict[@"traffic"]]
+		: [SBTrafficModel fromDictionary:@{}];
+	m.connectionsError = SBStr(dict[@"connections_error"]);
+
+	NSArray *rawConnections = [dict[@"connections"] isKindOfClass:[NSArray class]] ? dict[@"connections"] : @[];
+	NSMutableArray<SBConnectionModel *> *connections = [NSMutableArray arrayWithCapacity:rawConnections.count];
+	for (id item in rawConnections) {
+		if ([item isKindOfClass:[NSDictionary class]]) {
+			[connections addObject:[SBConnectionModel fromDictionary:item]];
+		}
+	}
+	m.connections = connections;
+	return m;
+}
+
+@end
+
 @implementation SBLogEntryModel
 @end
 
@@ -90,6 +157,34 @@ static NSString *SBStr(id obj) {
 		m.outboundJSON = SBStr(ob);
 	}
 	return m;
+}
+
+@end
+
+@implementation SBNodePingJobModel
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+	SBNodePingJobModel *m = [[SBNodePingJobModel alloc] init];
+	m.jobID = SBStr(dict[@"id"]);
+	m.status = SBStr(dict[@"status"]);
+	m.total = [dict[@"total"] integerValue];
+	m.done = [dict[@"done"] integerValue];
+
+	NSMutableDictionary<NSString *, NSDictionary *> *results = [NSMutableDictionary dictionary];
+	id rawResults = dict[@"results"];
+	if ([rawResults isKindOfClass:[NSDictionary class]]) {
+		[(NSDictionary *)rawResults enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL *stop) {
+			if ([key isKindOfClass:[NSString class]] && [value isKindOfClass:[NSDictionary class]]) {
+				results[key] = value;
+			}
+		}];
+	}
+	m.results = results;
+	return m;
+}
+
+- (BOOL)isRunning {
+	return [self.status isEqualToString:@"running"];
 }
 
 @end

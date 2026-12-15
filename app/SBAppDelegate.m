@@ -3,6 +3,7 @@
 #import "SBSubscriptionsViewController.h"
 #import "SBRoutingViewController.h"
 #import "SBMainViewController.h"
+#import "SBConnectionsViewController.h"
 
 @implementation SBAppDelegate
 
@@ -33,8 +34,14 @@
 	                                                    image:[UIImage systemImageNamed:@"terminal"]
 	                                                      tag:3];
 
+	SBConnectionsViewController *connectionsVC = [[SBConnectionsViewController alloc] init];
+	UINavigationController *connectionsNav = [[UINavigationController alloc] initWithRootViewController:connectionsVC];
+	connectionsNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"连接"
+	                                                          image:[UIImage systemImageNamed:@"network"]
+	                                                            tag:4];
+
 	UITabBarController *tabBar = [[UITabBarController alloc] init];
-	tabBar.viewControllers = @[nodesNav, subsNav, routingNav, logsNav];
+	tabBar.viewControllers = @[nodesNav, subsNav, routingNav, logsNav, connectionsNav];
 	self.window.rootViewController = tabBar;
 	[self.window makeKeyAndVisible];
 	return YES;

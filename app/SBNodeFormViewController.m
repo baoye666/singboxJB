@@ -153,7 +153,7 @@ static NSString *const kSBFormDeleteCellID = @"SBFormDeleteCell";
 
 - (void)loadDetail {
 	__weak typeof(self) weakSelf = self;
-	[[SBDaemonClient sharedClient] fetchManualNodeDetailWithID:_nodeID completion:^(SBNodeModel * _Nullable node, NSDictionary * _Nullable fields, NSError * _Nullable error) {
+	[[SBDaemonClient sharedClient] fetchManualNodeDetailWithID:_nodeID completion:^(SBNodeModel * _Nullable node, NSDictionary * _Nullable fields, BOOL editable, NSArray<NSString *> * _Nullable unsupportedFields, NSError * _Nullable error) {
 		__strong typeof(weakSelf) self = weakSelf;
 		if (!self) {
 			return;
@@ -162,6 +162,15 @@ static NSString *const kSBFormDeleteCellID = @"SBFormDeleteCell";
 		[self->_loadingIndicator stopAnimating];
 		if (error || !node) {
 			[self showAlertWithTitle:@"无法加载节点" message:error.localizedDescription ?: @"节点不存在" completion:^{
+				[self dismissForm];
+			}];
+			return;
+		}
+		if (!editable) {
+			NSString *detail = unsupportedFields.count > 0
+				? [NSString stringWithFormat:@"该节点包含手动表单不支持的字段：%@，为避免丢失配置无法编辑。", [unsupportedFields componentsJoinedByString:@"、"]]
+				: @"该节点包含手动表单不支持的字段，为避免丢失配置无法编辑。";
+			[self showAlertWithTitle:@"无法编辑节点" message:detail completion:^{
 				[self dismissForm];
 			}];
 			return;

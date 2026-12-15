@@ -4,6 +4,7 @@
 #import "SBNodeFormSchema.h"
 #import "SBNodeFormViewController.h"
 #import "SBProtocolPickerViewController.h"
+#import "SBNodeShareViewController.h"
 #import "SBQRScannerViewController.h"
 #import "SBVPNDetector.h"
 
@@ -37,6 +38,47 @@ static NSString *SBFormatBytes(int64_t bytes) {
 /// 速率显示：字节/秒。
 static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 	return [SBFormatBytes(bytesPerSecond) stringByAppendingString:@"/s"];
+}
+
+typedef NS_ENUM(NSInteger, SBNodeLatencySortMode) {
+	SBNodeLatencySortModeDefault = 0,
+	SBNodeLatencySortModeAscending = 1,
+};
+
+/// 延迟排序分组：0=成功测速，1=未测速，2=失败/超时。
+static NSInteger SBNodeLatencyRank(SBNodeModel *node) {
+	if (node.latencyMs < 0 || node.latencyError.length > 0) {
+		return 2;
+	}
+	if (node.latencyMs > 0) {
+		return 0;
+	}
+	return 1;
+}
+
+/// 汇总测速结果中的成功与失败数量。
+static void SBNodePingCountResults(NSDictionary<NSString *, NSDictionary *> *results, NSInteger *success, NSInteger *failure) {
+	NSInteger ok = 0;
+	NSInteger bad = 0;
+	for (id value in results.allValues) {
+		if (![value isKindOfClass:[NSDictionary class]]) {
+			continue;
+		}
+		NSDictionary *result = (NSDictionary *)value;
+		id err = result[@"error"];
+		BOOL failed = ([err isKindOfClass:[NSString class]] && ((NSString *)err).length > 0) || [result[@"latency_ms"] integerValue] <= 0;
+		if (failed) {
+			bad++;
+		} else {
+			ok++;
+		}
+	}
+	if (success) {
+		*success = ok;
+	}
+	if (failure) {
+		*failure = bad;
+	}
 }
 
 @interface SBNodeTableCell : UITableViewCell
@@ -321,11 +363,25 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 @property (nonatomic, strong) SBStatusModel *latestStatus;
 @property (nonatomic, strong) SBProfileStateModel *profileState;
 @property (nonatomic, strong) NSArray<SBNodeModel *> *filteredNodes;
+/// 当前分组未经排序的原始顺序（测速目标与分组计数使用）。
+@property (nonatomic, copy) NSArray<SBNodeModel *> *groupNodes;
 @property (nonatomic, copy) NSString *selectedGroupID;
+@property (nonatomic, assign) SBNodeLatencySortMode latencySortMode;
+@property (nonatomic, strong) UIBarButtonItem *pingItem;
+@property (nonatomic, strong) UIBarButtonItem *sortItem;
 
 @property (nonatomic, assign) BOOL isTransitioning;
 @property (nonatomic, assign) BOOL isPolling;
 @property (nonatomic, strong) NSTimer *pollTimer;
+
+@property (nonatomic, strong) SBNodePingJobModel *pingJob;
+@property (nonatomic, strong) NSTimer *pingPollTimer;
+@property (nonatomic, assign) BOOL isPingStarting;
+@property (nonatomic, assign) BOOL isPingCancelling;
+@property (nonatomic, assign) BOOL isPingPollInFlight;
+@property (nonatomic, assign) NSInteger pingPollFailures;
+@property (nonatomic, assign) BOOL isPageVisible;
+@property (nonatomic, strong) NSMutableSet<NSString *> *cloningNodeIDs;
 @end
 
 @implementation SBNodesViewController
@@ -336,12 +392,15 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 	self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
 	_selectedGroupID = kSBGroupAllID;
 	_filteredNodes = @[];
+	_groupNodes = @[];
+	_latencySortMode = SBNodeLatencySortModeDefault;
+	_cloningNodeIDs = [NSMutableSet set];
 
 	[self setupNavigationBar];
 	[self setupUI];
 
 	[[NSNotificationCenter defaultCenter] addObserver:self
-	                                         selector:@selector(refreshProfilesAndStatus)
+	                                         selector:@selector(appDidBecomeActive)
 	                                             name:UIApplicationDidBecomeActiveNotification
 	                                           object:nil];
 	[[NSNotificationCenter defaultCenter] addObserver:self
@@ -354,28 +413,42 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 
 - (void)viewWillAppear:(BOOL)animated {
 	[super viewWillAppear:animated];
+	self.isPageVisible = YES;
 	[self refreshProfilesAndStatus];
 	[self startPolling];
+	if (self.pingJob) {
+		[self startPingPolling];
+	}
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
 	[super viewWillDisappear:animated];
+	self.isPageVisible = NO;
 	[self stopPolling];
 	[self stopTrafficPolling];
+	[self stopPingPolling];
 }
 
 - (void)dealloc {
 	[self stopPolling];
 	[self stopTrafficPolling];
+	[self stopPingPolling];
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 - (void)setupNavigationBar {
 	UIBarButtonItem *pingItem = [[UIBarButtonItem alloc] initWithTitle:@"测速"
 	                                                             style:UIBarButtonItemStylePlain
-	                                                            target:self
-	                                                            action:@selector(pingVisibleTapped)];
+	                                                            target:nil
+	                                                            action:NULL];
+	self.pingItem = pingItem;
 	self.navigationItem.leftBarButtonItem = pingItem;
+
+	UIBarButtonItem *sortItem = [[UIBarButtonItem alloc] initWithTitle:@"排序"
+	                                                             style:UIBarButtonItemStylePlain
+	                                                            target:nil
+	                                                            action:NULL];
+	self.sortItem = sortItem;
 
 	UIBarButtonItem *addItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
 	                                                                         target:self
@@ -383,7 +456,9 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 	UIBarButtonItem *refreshItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh
 	                                                                             target:self
 	                                                                             action:@selector(refreshProfilesAndStatus)];
-	self.navigationItem.rightBarButtonItems = @[addItem, refreshItem];
+	self.navigationItem.rightBarButtonItems = @[addItem, refreshItem, sortItem];
+	[self updatePingMenu];
+	[self updateSortMenu];
 }
 
 /// 构造一行「通道名 + 速度 + 累计」的水平布局。
@@ -607,8 +682,18 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 }
 
 - (void)appDidEnterBackground {
+	self.isPageVisible = NO;
 	[self stopPolling];
 	[self stopTrafficPolling];
+	[self stopPingPolling];
+}
+
+- (void)appDidBecomeActive {
+	self.isPageVisible = (self.view.window != nil);
+	[self refreshProfilesAndStatus];
+	if (self.isPageVisible && self.pingJob) {
+		[self startPingPolling];
+	}
 }
 
 - (void)pollStatusOnly {
@@ -772,8 +857,9 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 }
 
 - (void)reloadFilteredNodes {
+	NSArray<SBNodeModel *> *base = nil;
 	if ([self.selectedGroupID isEqualToString:kSBGroupAllID]) {
-		self.filteredNodes = self.profileState.nodes ?: @[];
+		base = self.profileState.nodes ?: @[];
 	} else {
 		NSMutableArray<SBNodeModel *> *list = [NSMutableArray array];
 		for (SBNodeModel *n in self.profileState.nodes) {
@@ -785,10 +871,28 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 				[list addObject:n];
 			}
 		}
-		self.filteredNodes = list;
+		base = list;
+	}
+	self.groupNodes = base;
+
+	if (self.latencySortMode == SBNodeLatencySortModeAscending && base.count > 1) {
+		self.filteredNodes = [base sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(SBNodeModel *a, SBNodeModel *b) {
+			NSInteger ra = SBNodeLatencyRank(a);
+			NSInteger rb = SBNodeLatencyRank(b);
+			if (ra != rb) {
+				return ra < rb ? NSOrderedAscending : NSOrderedDescending;
+			}
+			if (ra == 0 && a.latencyMs != b.latencyMs) {
+				return a.latencyMs < b.latencyMs ? NSOrderedAscending : NSOrderedDescending;
+			}
+			return NSOrderedSame;
+		}];
+	} else {
+		self.filteredNodes = base;
 	}
 	self.emptyLabel.hidden = self.filteredNodes.count > 0;
 	[self.tableView reloadData];
+	[self updatePingMenu];
 }
 
 - (NSArray<NSString *> *)mergedExternalVPNInterfacesForStatus:(SBStatusModel * _Nullable)status {
@@ -1070,13 +1174,79 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 		return;
 	}
 	__weak typeof(self) weakSelf = self;
-	SBNodeFormViewController *form = [[SBNodeFormViewController alloc] initWithProtocol:protocol nodeID:node.nodeID];
-	form.onSaved = ^{
+	[[SBDaemonClient sharedClient] fetchManualNodeDetailWithID:node.nodeID completion:^(SBNodeModel * _Nullable detailNode, NSDictionary * _Nullable fields, BOOL editable, NSArray<NSString *> * _Nullable unsupportedFields, NSError * _Nullable error) {
 		__strong typeof(weakSelf) strongSelf = weakSelf;
+		if (!strongSelf) {
+			return;
+		}
+		if (error) {
+			[strongSelf showErrorAlert:error.localizedDescription ?: @"获取节点信息失败"];
+			return;
+		}
+		if (!editable) {
+			NSString *detail = unsupportedFields.count > 0
+				? [NSString stringWithFormat:@"该节点包含手动表单不支持的字段：%@，为避免丢失配置无法编辑。", [unsupportedFields componentsJoinedByString:@"、"]]
+				: @"该节点包含手动表单不支持的字段，为避免丢失配置无法编辑。";
+			[strongSelf showErrorAlert:detail];
+			return;
+		}
+		SBNodeFormViewController *form = [[SBNodeFormViewController alloc] initWithProtocol:protocol nodeID:node.nodeID];
+		__weak typeof(strongSelf) weakNodeVC = strongSelf;
+		form.onSaved = ^{
+			[weakNodeVC refreshProfilesAndStatus];
+		};
+		UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:form];
+		[strongSelf presentViewController:nav animated:YES completion:nil];
+	}];
+}
+
+- (void)cloneNode:(SBNodeModel *)node completion:(void (^ _Nullable)(BOOL started))completion {
+	if (node.nodeID.length == 0 || [self.cloningNodeIDs containsObject:node.nodeID]) {
+		if (completion) {
+			completion(NO);
+		}
+		return;
+	}
+	[self.cloningNodeIDs addObject:node.nodeID];
+	if (completion) {
+		completion(YES);
+	}
+	__weak typeof(self) weakSelf = self;
+	[[SBDaemonClient sharedClient] cloneNodeWithID:node.nodeID completion:^(SBNodeModel * _Nullable clonedNode, SBProfileStateModel * _Nullable state, SBStatusModel * _Nullable status, NSError * _Nullable error) {
+		__strong typeof(weakSelf) strongSelf = weakSelf;
+		if (!strongSelf) {
+			return;
+		}
+		[strongSelf.cloningNodeIDs removeObject:node.nodeID];
+		if (error) {
+			if (strongSelf.isPageVisible) {
+				[strongSelf showErrorAlert:error.localizedDescription ?: @"克隆节点失败"];
+			}
+			return;
+		}
+		if (state) {
+			strongSelf.profileState = state;
+			[strongSelf rebuildGroupTabs];
+			[strongSelf reloadFilteredNodes];
+		}
+		if (status) {
+			[strongSelf applyStatus:status error:nil];
+		}
 		[strongSelf refreshProfilesAndStatus];
-	};
-	UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:form];
-	[self presentViewController:nav animated:YES completion:nil];
+		NSString *name = clonedNode.name.length > 0 ? clonedNode.name : node.name;
+		if (strongSelf.isPageVisible) {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				if (strongSelf.isPageVisible) {
+					[strongSelf showToast:[NSString stringWithFormat:@"已克隆为手动节点：%@", name]];
+				}
+			});
+		}
+	}];
+}
+
+- (void)openShareForNode:(SBNodeModel *)node {
+	SBNodeShareViewController *share = [[SBNodeShareViewController alloc] initWithNodeID:node.nodeID nodeName:node.name];
+	[self.navigationController pushViewController:share animated:YES];
 }
 
 - (void)openManualImportModal {
@@ -1089,28 +1259,291 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 	[self presentViewController:nav animated:YES completion:nil];
 }
 
-- (void)pingVisibleTapped {
-	if (self.filteredNodes.count == 0) {
+- (UIMenu *)buildPingMenu {
+	NSMutableArray<UIMenuElement *> *children = [NSMutableArray array];
+	__weak typeof(self) weakSelf = self;
+
+	UIAction *info = [UIAction actionWithTitle:@"TCP 握手延迟（非代理延迟）"
+	                                    image:nil
+	                               identifier:nil
+	                                  handler:^(__kindof UIAction * _Nonnull action) {}];
+	info.attributes = UIMenuElementAttributesDisabled;
+
+	if (self.pingJob) {
+		NSString *title = [NSString stringWithFormat:@"取消测速（%ld/%ld）", (long)self.pingJob.done, (long)self.pingJob.total];
+		UIAction *cancel = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(__kindof UIAction * _Nonnull action) {
+			__strong typeof(weakSelf) strongSelf = weakSelf;
+			[strongSelf cancelPingTapped];
+		}];
+		cancel.attributes = UIMenuElementAttributesDestructive | (self.isPingCancelling ? UIMenuElementAttributesDisabled : 0);
+		[children addObject:cancel];
+		[children addObject:info];
+		return [UIMenu menuWithChildren:children];
+	}
+
+	BOOL busy = self.isPingStarting || self.isPingCancelling;
+	NSInteger groupCount = (NSInteger)self.groupNodes.count;
+	NSInteger allCount = (NSInteger)self.profileState.nodes.count;
+
+	UIAction *current = [UIAction actionWithTitle:[NSString stringWithFormat:@"测速当前分组（%ld）", (long)groupCount]
+	                                        image:nil
+	                                   identifier:nil
+	                                      handler:^(__kindof UIAction * _Nonnull action) {
+		__strong typeof(weakSelf) strongSelf = weakSelf;
+		[strongSelf startPingWithNodeIDs:[strongSelf nodeIDsFromNodes:strongSelf.groupNodes]];
+	}];
+	current.attributes = (groupCount == 0 || busy) ? UIMenuElementAttributesDisabled : 0;
+	[children addObject:current];
+
+	UIAction *all = [UIAction actionWithTitle:[NSString stringWithFormat:@"测速全部节点（%ld）", (long)allCount]
+	                                   image:nil
+	                              identifier:nil
+	                                 handler:^(__kindof UIAction * _Nonnull action) {
+		__strong typeof(weakSelf) strongSelf = weakSelf;
+		[strongSelf startPingWithNodeIDs:[strongSelf nodeIDsFromNodes:strongSelf.profileState.nodes ?: @[]]];
+	}];
+	all.attributes = (allCount == 0 || busy) ? UIMenuElementAttributesDisabled : 0;
+	[children addObject:all];
+	[children addObject:info];
+	return [UIMenu menuWithChildren:children];
+}
+
+- (void)updatePingMenu {
+	if (!self.pingItem) {
 		return;
 	}
-	NSMutableArray<NSString *> *ids = [NSMutableArray arrayWithCapacity:self.filteredNodes.count];
-	for (SBNodeModel *n in self.filteredNodes) {
-		[ids addObject:n.nodeID];
+	if (self.pingJob) {
+		self.pingItem.title = [NSString stringWithFormat:@"测速 %ld/%ld", (long)self.pingJob.done, (long)self.pingJob.total];
+	} else if (self.isPingStarting) {
+		self.pingItem.title = @"测速…";
+	} else {
+		self.pingItem.title = @"测速";
 	}
-	self.navigationItem.leftBarButtonItem.enabled = NO;
-	self.navigationItem.leftBarButtonItem.title = @"测速中...";
-	[[SBDaemonClient sharedClient] pingNodes:ids completion:^(SBProfileStateModel * _Nullable state, NSError * _Nullable error) {
-		self.navigationItem.leftBarButtonItem.enabled = YES;
-		self.navigationItem.leftBarButtonItem.title = @"测速";
-		if (error) {
-			[self showErrorAlert:error.localizedDescription];
+	self.pingItem.menu = [self buildPingMenu];
+}
+
+- (UIMenu *)buildSortMenu {
+	__weak typeof(self) weakSelf = self;
+	UIAction *byDefault = [UIAction actionWithTitle:@"默认顺序" image:nil identifier:nil handler:^(__kindof UIAction * _Nonnull action) {
+		__strong typeof(weakSelf) strongSelf = weakSelf;
+		strongSelf.latencySortMode = SBNodeLatencySortModeDefault;
+		[strongSelf reloadFilteredNodes];
+		[strongSelf updateSortMenu];
+	}];
+	byDefault.state = self.latencySortMode == SBNodeLatencySortModeDefault ? UIMenuElementStateOn : UIMenuElementStateOff;
+
+	UIAction *ascending = [UIAction actionWithTitle:@"延迟升序（失败排末尾）" image:nil identifier:nil handler:^(__kindof UIAction * _Nonnull action) {
+		__strong typeof(weakSelf) strongSelf = weakSelf;
+		strongSelf.latencySortMode = SBNodeLatencySortModeAscending;
+		[strongSelf reloadFilteredNodes];
+		[strongSelf updateSortMenu];
+	}];
+	ascending.state = self.latencySortMode == SBNodeLatencySortModeAscending ? UIMenuElementStateOn : UIMenuElementStateOff;
+	return [UIMenu menuWithChildren:@[byDefault, ascending]];
+}
+
+- (void)updateSortMenu {
+	if (!self.sortItem) {
+		return;
+	}
+	self.sortItem.menu = [self buildSortMenu];
+}
+
+- (NSArray<NSString *> *)nodeIDsFromNodes:(NSArray<SBNodeModel *> *)nodes {
+	NSMutableArray<NSString *> *ids = [NSMutableArray arrayWithCapacity:nodes.count];
+	for (SBNodeModel *n in nodes) {
+		if (n.nodeID.length > 0) {
+			[ids addObject:n.nodeID];
+		}
+	}
+	return ids;
+}
+
+- (void)startPingWithNodeIDs:(NSArray<NSString *> *)nodeIDs {
+	if (self.isPingStarting || self.isPingCancelling || self.pingJob) {
+		return;
+	}
+	if (nodeIDs.count == 0) {
+		[self showToast:@"当前没有可测速的节点"];
+		return;
+	}
+	self.isPingStarting = YES;
+	self.pingPollFailures = 0;
+	[self updatePingMenu];
+
+	__weak typeof(self) weakSelf = self;
+	[[SBDaemonClient sharedClient] startPingJobWithNodeIDs:nodeIDs completion:^(SBNodePingJobModel * _Nullable job, BOOL conflict, NSError * _Nullable error) {
+		__strong typeof(weakSelf) strongSelf = weakSelf;
+		if (!strongSelf) {
 			return;
 		}
-		if (state) {
-			self.profileState = state;
-			[self reloadFilteredNodes];
+		strongSelf.isPingStarting = NO;
+		if (error || !job) {
+			[strongSelf updatePingMenu];
+			if (strongSelf.isPageVisible) {
+				[strongSelf showErrorAlert:error.localizedDescription ?: @"测速任务启动失败"];
+			}
+			return;
+		}
+		if (strongSelf.pingJob) {
+			[strongSelf updatePingMenu];
+			return;
+		}
+		strongSelf.pingJob = job;
+		strongSelf.pingPollFailures = 0;
+		[strongSelf updatePingMenu];
+		if (strongSelf.isPageVisible) {
+			[strongSelf startPingPolling];
 		}
 	}];
+}
+
+- (void)startPingPolling {
+	[self stopPingPolling];
+	if (!self.pingJob) {
+		return;
+	}
+	[self pollPingJob];
+	self.pingPollTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
+	                                                     target:self
+	                                                   selector:@selector(pollPingJob)
+	                                                   userInfo:nil
+	                                                    repeats:YES];
+}
+
+- (void)stopPingPolling {
+	[self.pingPollTimer invalidate];
+	self.pingPollTimer = nil;
+}
+
+- (void)pollPingJob {
+	if (!self.pingJob) {
+		return;
+	}
+	if (!self.isPageVisible) {
+		[self stopPingPolling];
+		return;
+	}
+	if (self.isPingPollInFlight) {
+		return;
+	}
+	NSString *jobID = self.pingJob.jobID;
+	self.isPingPollInFlight = YES;
+
+	__weak typeof(self) weakSelf = self;
+	[[SBDaemonClient sharedClient] fetchPingJobWithID:jobID completion:^(SBNodePingJobModel * _Nullable job, NSError * _Nullable error) {
+		__strong typeof(weakSelf) strongSelf = weakSelf;
+		if (!strongSelf) {
+			return;
+		}
+		strongSelf.isPingPollInFlight = NO;
+		if (!strongSelf.pingJob || ![strongSelf.pingJob.jobID isEqualToString:jobID]) {
+			return;
+		}
+		if (!strongSelf.isPageVisible) {
+			return;
+		}
+		if (error) {
+			if (error.code == 404) {
+				[strongSelf finishPingJobWithStatus:nil errorMessage:@"测速任务不存在或已过期"];
+				return;
+			}
+			strongSelf.pingPollFailures++;
+			if (strongSelf.pingPollFailures >= 3) {
+				[strongSelf finishPingJobWithStatus:nil errorMessage:[NSString stringWithFormat:@"获取测速进度失败：%@", error.localizedDescription ?: @"网络错误"]];
+			}
+			return;
+		}
+		if (!job) {
+			return;
+		}
+		strongSelf.pingPollFailures = 0;
+		strongSelf.pingJob = job;
+		if (![job isRunning]) {
+			[strongSelf finishPingJobWithStatus:job errorMessage:nil];
+		} else {
+			[strongSelf updatePingMenu];
+		}
+	}];
+}
+
+- (void)cancelPingTapped {
+	if (!self.pingJob || self.isPingCancelling) {
+		return;
+	}
+	self.isPingCancelling = YES;
+	NSString *jobID = self.pingJob.jobID;
+	[self updatePingMenu];
+
+	__weak typeof(self) weakSelf = self;
+	[[SBDaemonClient sharedClient] cancelPingJobWithID:jobID completion:^(SBNodePingJobModel * _Nullable job, NSError * _Nullable error) {
+		__strong typeof(weakSelf) strongSelf = weakSelf;
+		if (!strongSelf) {
+			return;
+		}
+		strongSelf.isPingCancelling = NO;
+		if (!strongSelf.pingJob || ![strongSelf.pingJob.jobID isEqualToString:jobID]) {
+			[strongSelf updatePingMenu];
+			return;
+		}
+		if (error) {
+			if (error.code == 404) {
+				[strongSelf finishPingJobWithStatus:nil errorMessage:@"测速任务不存在或已过期"];
+				return;
+			}
+			[strongSelf updatePingMenu];
+			if (strongSelf.isPageVisible) {
+				[strongSelf showErrorAlert:error.localizedDescription ?: @"取消测速失败"];
+			}
+			return;
+		}
+		if (job) {
+			strongSelf.pingJob = job;
+			if (![job isRunning]) {
+				[strongSelf finishPingJobWithStatus:job errorMessage:nil];
+			} else {
+				[strongSelf updatePingMenu];
+			}
+		} else {
+			[strongSelf updatePingMenu];
+		}
+	}];
+}
+
+- (void)finishPingJobWithStatus:(SBNodePingJobModel * _Nullable)job errorMessage:(NSString * _Nullable)message {
+	if (!self.pingJob) {
+		return;
+	}
+	SBNodePingJobModel *finished = job ?: self.pingJob;
+	[self stopPingPolling];
+	self.pingJob = nil;
+	self.isPingCancelling = NO;
+	self.isPingPollInFlight = NO;
+	self.pingPollFailures = 0;
+	[self updatePingMenu];
+
+	BOOL visible = self.isPageVisible;
+	if (message.length > 0) {
+		if (visible) {
+			[self showErrorAlert:message];
+		}
+	} else if (finished) {
+		NSInteger success = 0;
+		NSInteger failure = 0;
+		SBNodePingCountResults(finished.results, &success, &failure);
+		NSString *summary = nil;
+		if ([finished.status isEqualToString:@"cancelled"]) {
+			summary = [NSString stringWithFormat:@"已取消测速：成功 %ld，失败 %ld（完成 %ld/%ld）", (long)success, (long)failure, (long)finished.done, (long)finished.total];
+		} else if ([finished.status isEqualToString:@"timeout"]) {
+			summary = [NSString stringWithFormat:@"测速超时：成功 %ld，失败 %ld（完成 %ld/%ld）", (long)success, (long)failure, (long)finished.done, (long)finished.total];
+		} else {
+			summary = [NSString stringWithFormat:@"测速完成：成功 %ld，失败 %ld", (long)success, (long)failure];
+		}
+		if (visible) {
+			[self showToast:summary];
+		}
+	}
+	[self refreshProfilesAndStatus];
 }
 
 #pragma mark - UITableViewDataSource & Delegate
@@ -1177,6 +1610,23 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 	}];
 	detailAction.backgroundColor = [UIColor systemBlueColor];
 
+	UIContextualAction *shareAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+	                                                                          title:@"分享"
+	                                                                        handler:^(UIContextualAction * _Nonnull action, UIView * _Nonnull sourceView, void (^ _Nonnull completionHandler)(BOOL)) {
+		[self openShareForNode:node];
+		completionHandler(YES);
+	}];
+	shareAction.backgroundColor = [UIColor systemGreenColor];
+
+	UIContextualAction *cloneAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+	                                                                          title:@"克隆"
+	                                                                        handler:^(UIContextualAction * _Nonnull action, UIView * _Nonnull sourceView, void (^ _Nonnull completionHandler)(BOOL)) {
+		[self cloneNode:node completion:^(BOOL started) {
+			completionHandler(started);
+		}];
+	}];
+	cloneAction.backgroundColor = [UIColor systemTealColor];
+
 	if ([self isManualNode:node]) {
 		UIContextualAction *editAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
 		                                                                          title:@"编辑"
@@ -1185,10 +1635,10 @@ static NSString *SBFormatSpeed(int64_t bytesPerSecond) {
 			completionHandler(YES);
 		}];
 		editAction.backgroundColor = [UIColor systemOrangeColor];
-		return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, editAction, detailAction]];
+		return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, shareAction, cloneAction, editAction, detailAction]];
 	}
 
-	return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, detailAction]];
+	return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, shareAction, cloneAction, detailAction]];
 }
 
 - (void)showNodeDetail:(SBNodeModel *)node {

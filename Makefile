@@ -9,6 +9,8 @@ APPLICATION_NAME = SingBoxJB
 SingBoxJB_FILES = \
 	app/main.m \
 	app/SBModels.m \
+	app/SBQRCodeEncoder.m \
+	app/third_party/qrcodegen/qrcodegen.c \
 	app/SBNodeFormModels.m \
 	app/SBNodeFormSchema.m \
 	app/SBNodeFormCells.m \
@@ -21,6 +23,8 @@ SingBoxJB_FILES = \
 	app/SBQRScannerViewController.m \
 	app/SBRoutingViewController.m \
 	app/SBNodesViewController.m \
+	app/SBNodeShareViewController.m \
+	app/SBConnectionsViewController.m \
 	app/SBSubscriptionsViewController.m \
 	app/SBConfigViewController.m \
 	app/SBMainViewController.m
