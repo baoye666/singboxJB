@@ -620,6 +620,54 @@ func NewAPIHandler(svc *Service) http.Handler {
 		})
 	})
 
+	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, svc.SettingsView())
+	})
+
+	mux.HandleFunc("PUT /api/settings", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Body == nil {
+			writeError(w, http.StatusBadRequest, errors.New("请求体不能为空"))
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 4*1024*1024+1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("无法读取请求体"))
+			return
+		}
+		if len(raw) > 4*1024*1024 {
+			writeError(w, http.StatusRequestEntityTooLarge, errors.New("请求体过大"))
+			return
+		}
+		next, err := decodeSettingsPUT(raw)
+		if err != nil {
+			writeSettingsAPIError(w, http.StatusBadRequest, err, true)
+			return
+		}
+		view, err := svc.SaveSettings(next)
+		if err != nil {
+			var validationErr *settingsValidationError
+			if errors.As(err, &validationErr) {
+				writeSettingsAPIError(w, http.StatusBadRequest, err, true)
+			} else {
+				writeError(w, http.StatusInternalServerError, err)
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
+
+	mux.HandleFunc("POST /api/settings/reset", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		view, err := svc.ResetSettings()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
+
 	return mux
 }
 
@@ -664,6 +712,17 @@ func writeManualError(w http.ResponseWriter, code int, err error) {
 	var fieldErr *manualFieldError
 	if errors.As(err, &fieldErr) && fieldErr.Field != "" {
 		payload["field"] = fieldErr.Field
+	}
+	writeJSON(w, code, payload)
+}
+
+func writeSettingsAPIError(w http.ResponseWriter, code int, err error, includeField bool) {
+	payload := map[string]any{"error": err.Error()}
+	if includeField {
+		var validationErr *settingsValidationError
+		if errors.As(err, &validationErr) && validationErr.Field != "" {
+			payload["field"] = validationErr.Field
+		}
 	}
 	writeJSON(w, code, payload)
 }

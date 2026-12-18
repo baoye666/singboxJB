@@ -27,16 +27,24 @@ var directDomainSuffixes = []string{
 	"mihoyo.com",
 }
 
-// BuildConfigJSON 使用默认兜底规则生成配置（兼容无规则管理器的单测调用）。
+// BuildConfigJSON 使用默认设置与默认兜底规则生成配置（兼容无规则管理器的单测调用）。
 func BuildConfigJSON(mode string, node *Node) ([]byte, error) {
 	return BuildConfigJSONWithRules(mode, node, nil, nil)
 }
 
-// BuildConfigJSONWithRules 根据当前代理模式、选中节点以及用户配置的路由规则/Loyalsoldier .srs 规则集生成 sing-box 1.15 配置 JSON。
+// BuildConfigJSONWithRules 使用默认设置生成配置。
 func BuildConfigJSONWithRules(mode string, node *Node, rules []RoutingRule, ruleMgr *RuleResourceManager) ([]byte, error) {
+	return BuildConfigJSONWithSettings(mode, node, rules, ruleMgr, DefaultSettings())
+}
+
+// BuildConfigJSONWithSettings 根据代理模式、选中节点、用户路由规则与设置生成 sing-box 1.15 配置 JSON。
+func BuildConfigJSONWithSettings(mode string, node *Node, rules []RoutingRule, ruleMgr *RuleResourceManager, settings Settings) ([]byte, error) {
+	if err := validateSettings(&settings); err != nil {
+		return nil, err
+	}
 	switch mode {
 	case ModeDirect:
-		return []byte(DefaultConfigJSON), nil
+		return buildDirectConfigJSON(settings)
 	case ModeCustom:
 		return nil, errors.New("custom mode uses saved config.json directly")
 	case ModeRule, ModeGlobal:
@@ -53,40 +61,24 @@ func BuildConfigJSONWithRules(mode string, node *Node, rules []RoutingRule, rule
 	}
 	proxyOutbound["tag"] = "proxy"
 
-	// remote-dns 采用 TCP 53 经代理查询，确保兼容不支持 UDP 转发的出站协议（如 HTTP、未开 UoT 的 Naive）。
-	dnsConfig := map[string]any{
-		"servers": []map[string]any{
-			{
-				"tag":    "local-dns",
-				"type":   "udp",
-				"server": "223.5.5.5",
-			},
-			{
-				"tag":    "remote-dns",
-				"type":   "tcp",
-				"server": "8.8.8.8",
-				"detour": "proxy",
-			},
-		},
-		"final":    "remote-dns",
-		"strategy": "ipv4_only",
+	fakeIP := mode == ModeRule && settings.FakeIPEnabled
+	disableIPv6 := settings.IPv6Mode == settingsIPv6ModeDisableIPv6
+	dnsConfig, defaultResolver, err := buildDNSConfig(settings, fakeIP, disableIPv6)
+	if err != nil {
+		return nil, err
 	}
 
-	routeRules := []map[string]any{
-		{"action": "sniff"},
-		{"protocol": "dns", "action": "hijack-dns"},
-		{"ip_is_private": true, "outbound": "direct"},
-	}
+	routeRules := baseRouteRules(settings)
 
 	var localRuleSets []map[string]any
 	addedRuleSetTags := make(map[string]struct{})
+	var dnsRules []map[string]any
 
 	if mode == ModeRule {
 		activeRules := rules
 		if activeRules == nil {
 			activeRules = DefaultRoutingRules()
 		}
-		var dnsRules []map[string]any
 		hasGeositeSRS := false
 
 		for _, r := range activeRules {
@@ -145,7 +137,7 @@ func BuildConfigJSONWithRules(mode string, node *Node, rules []RoutingRule, rule
 			}
 		}
 
-		// 若尚未下载 Loyalsoldier geosite .srs，注入轻量基础直连域名兜底
+		// 若尚未下载 Loyalsoldier geosite .srs，注入轻量基础直连域名兜底。
 		if !hasGeositeSRS {
 			dnsRules = append(dnsRules, map[string]any{
 				"domain_suffix": directDomainSuffixes,
@@ -157,6 +149,18 @@ func BuildConfigJSONWithRules(mode string, node *Node, rules []RoutingRule, rule
 			})
 		}
 
+		// FakeIP 仅用于规则模式；DNS 规则必须排在直连/CN/兜底规则之后，且不设为 final。
+		if fakeIP {
+			queryTypes := []string{"A", "AAAA"}
+			if disableIPv6 {
+				queryTypes = []string{"A"}
+			}
+			dnsRules = append(dnsRules, map[string]any{
+				"query_type": queryTypes,
+				"server":     "fakeip",
+			})
+		}
+
 		if len(dnsRules) > 0 {
 			dnsConfig["rules"] = dnsRules
 		}
@@ -165,44 +169,27 @@ func BuildConfigJSONWithRules(mode string, node *Node, rules []RoutingRule, rule
 	routeSection := map[string]any{
 		"rules":                   routeRules,
 		"auto_detect_interface":   true,
-		"default_domain_resolver": "local-dns",
+		"default_domain_resolver": defaultResolver,
 		"final":                   "proxy",
 	}
 	if len(localRuleSets) > 0 {
 		routeSection["rule_set"] = localRuleSets
 	}
 
+	inbounds := []map[string]any{
+		buildTunInbound(settings),
+	}
+	if settings.MixedEnabled {
+		inbounds = append(inbounds, buildMixedInbound(settings))
+	}
+
 	cfg := map[string]any{
 		"log": map[string]any{
-			"level":     "info",
+			"level":     settings.LogLevel,
 			"timestamp": false,
 		},
-		"dns": dnsConfig,
-		"inbounds": []map[string]any{
-			{
-				"type":         "tun",
-				"tag":          "tun-in",
-				"address":      []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
-				"mtu":          1500,
-				"auto_route":   true,
-				"strict_route": false,
-				"route_exclude_address": []string{
-					"127.0.0.0/8",
-					"169.254.0.0/16",
-					"224.0.0.0/4",
-					"255.255.255.255/32",
-					"::1/128",
-					"fe80::/10",
-					"ff00::/8",
-				},
-			},
-			{
-				"type":        "mixed",
-				"tag":         "mixed-in",
-				"listen":      "127.0.0.1",
-				"listen_port": 7890,
-			},
-		},
+		"dns":      dnsConfig,
+		"inbounds": inbounds,
 		"outbounds": []any{
 			proxyOutbound,
 			map[string]any{
@@ -218,6 +205,118 @@ func BuildConfigJSONWithRules(mode string, node *Node, rules []RoutingRule, rule
 		return nil, err
 	}
 	return append(raw, '\n'), nil
+}
+
+func buildDirectConfigJSON(settings Settings) ([]byte, error) {
+	disableIPv6 := settings.IPv6Mode == settingsIPv6ModeDisableIPv6
+	local, err := parseDNSEndpoint(settings.LocalDNS, "local-dns")
+	if err != nil {
+		return nil, &settingsValidationError{Field: "local_dns", Message: "本机 DNS 格式无效，仅支持 IP[:端口] 或 udp://、tcp://、tls://、https:// 地址"}
+	}
+	servers := []map[string]any{local.singBoxServer(false)}
+	defaultResolver := "local-dns"
+	if local.hostIsDomain {
+		servers = append(servers, map[string]any{
+			"tag":         "bootstrap-dns",
+			"type":        "udp",
+			"server":      "223.5.5.5",
+			"server_port": 53,
+		})
+		defaultResolver = "bootstrap-dns"
+	}
+	strategy := "ipv4_only"
+	switch settings.IPv6Mode {
+	case settingsIPv6ModePreferIPv4:
+		strategy = "prefer_ipv4"
+	case settingsIPv6ModePreferIPv6:
+		strategy = "prefer_ipv6"
+	}
+	dnsConfig := map[string]any{
+		"servers":  servers,
+		"final":    "local-dns",
+		"strategy": strategy,
+	}
+	inbounds := []map[string]any{
+		buildTunInbound(settings),
+	}
+	if settings.MixedEnabled {
+		inbounds = append(inbounds, buildMixedInbound(settings))
+	}
+	routeSection := map[string]any{
+		"rules":                   baseRouteRules(settings),
+		"auto_detect_interface":   true,
+		"default_domain_resolver": defaultResolver,
+		"final":                   "direct",
+	}
+	_ = disableIPv6
+	cfg := map[string]any{
+		"log": map[string]any{
+			"level":     settings.LogLevel,
+			"timestamp": false,
+		},
+		"dns":      dnsConfig,
+		"inbounds": inbounds,
+		"outbounds": []any{
+			map[string]any{
+				"type": "direct",
+				"tag":  "direct",
+			},
+		},
+		"route": routeSection,
+	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
+}
+
+func baseRouteRules(settings Settings) []map[string]any {
+	rules := make([]map[string]any, 0, 3)
+	if settings.SniffEnabled {
+		rules = append(rules, map[string]any{"action": "sniff"})
+	}
+	rules = append(rules, map[string]any{"protocol": "dns", "action": "hijack-dns"})
+	if settings.BypassLAN {
+		rules = append(rules, map[string]any{"ip_is_private": true, "outbound": "direct"})
+	}
+	return rules
+}
+
+func buildTunInbound(settings Settings) map[string]any {
+	addresses := []string{"172.19.0.1/30"}
+	excludes := []string{
+		"127.0.0.0/8",
+		"169.254.0.0/16",
+		"224.0.0.0/4",
+		"255.255.255.255/32",
+	}
+	if settings.IPv6Mode != settingsIPv6ModeDisableIPv6 {
+		addresses = append(addresses, "fdfe:dcba:9876::1/126")
+		excludes = append(excludes, "::1/128", "fe80::/10", "ff00::/8")
+	}
+	return map[string]any{
+		"type":                  "tun",
+		"tag":                   "tun-in",
+		"address":               addresses,
+		"mtu":                   settings.MTU,
+		"auto_route":            true,
+		"strict_route":          false,
+		"route_exclude_address": excludes,
+	}
+}
+
+func buildMixedInbound(settings Settings) map[string]any {
+	listen := "127.0.0.1"
+	if settings.MixedAllowLAN {
+		listen = "0.0.0.0"
+	}
+	return map[string]any{
+		"type":        "mixed",
+		"tag":         "mixed-in",
+		"listen":      listen,
+		"listen_port": settings.MixedPort,
+	}
 }
 
 func applyRouteRuleAction(rule map[string]any, action string) {

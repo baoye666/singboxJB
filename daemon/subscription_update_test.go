@@ -65,7 +65,7 @@ func TestFetchSubscriptionReturnsUserInfoAndSanitizesErrors(t *testing.T) {
 	defer server.Close()
 
 	subURL := server.URL + "/subscribe?token=" + testSubscriptionToken
-	res, err := FetchSubscription(context.Background(), subURL, false)
+	res, err := FetchSubscription(context.Background(), subURL, "")
 	if err != nil {
 		t.Fatalf("FetchSubscription failed: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestFetchSubscriptionReturnsUserInfoAndSanitizesErrors(t *testing.T) {
 	}
 
 	mode.Store(1)
-	_, err = FetchSubscription(context.Background(), subURL, false)
+	_, err = FetchSubscription(context.Background(), subURL, "")
 	if err == nil {
 		t.Fatalf("expected HTTP error")
 	}
@@ -86,7 +86,7 @@ func TestFetchSubscriptionReturnsUserInfoAndSanitizesErrors(t *testing.T) {
 	}
 
 	mode.Store(2)
-	res, err = FetchSubscription(context.Background(), subURL, false)
+	res, err = FetchSubscription(context.Background(), subURL, "")
 	if err != nil {
 		t.Fatalf("fetch should succeed even if body is not valid nodes: %v", err)
 	}

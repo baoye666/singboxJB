@@ -5,6 +5,7 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 
 @interface SBDaemonClient ()
 @property (nonatomic, strong) NSURLSession *session;
+- (SBSettingsModel *)settingsFromJSON:(NSDictionary *)json restartRequired:(BOOL *)restartRequired;
 @end
 
 @implementation SBDaemonClient
@@ -125,6 +126,10 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 	model.lastNetworkResetKind = [dict[@"last_network_reset_kind"] isKindOfClass:[NSString class]] ? dict[@"last_network_reset_kind"] : @"";
 	model.lastNetworkResetReason = [dict[@"last_network_reset_reason"] isKindOfClass:[NSString class]] ? dict[@"last_network_reset_reason"] : @"";
 	model.lastNetworkResetError = [dict[@"last_network_reset_error"] isKindOfClass:[NSString class]] ? dict[@"last_network_reset_error"] : @"";
+	model.mixedEnabled = [dict[@"mixed_enabled"] boolValue];
+	model.mixedListen = [dict[@"mixed_listen"] isKindOfClass:[NSString class]] ? dict[@"mixed_listen"] : @"";
+	model.mixedPort = [dict[@"mixed_port"] integerValue];
+	model.settingsRestartRequired = [dict[@"settings_restart_required"] boolValue];
 	return model;
 }
 
@@ -250,6 +255,52 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 		}
 		NSString *cfg = [json[@"config"] isKindOfClass:[NSString class]] ? json[@"config"] : @"";
 		completion(cfg, nil);
+	}];
+}
+
+- (SBSettingsModel *)settingsFromJSON:(NSDictionary *)json restartRequired:(BOOL *)restartRequired {
+	NSDictionary *settingsDict = [json[@"settings"] isKindOfClass:[NSDictionary class]] ? json[@"settings"] : json;
+	if (restartRequired) {
+		*restartRequired = [json[@"restart_required"] boolValue];
+	}
+	return [SBSettingsModel fromDictionary:settingsDict];
+}
+
+- (void)fetchSettingsWithCompletion:(void (^)(SBSettingsModel * _Nullable, BOOL, NSError * _Nullable))completion {
+	[self requestPath:@"/api/settings" method:@"GET" jsonBody:nil timeout:5.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, NO, error);
+			return;
+		}
+		BOOL restartRequired = NO;
+		SBSettingsModel *settings = [self settingsFromJSON:json restartRequired:&restartRequired];
+		completion(settings, restartRequired, nil);
+	}];
+}
+
+- (void)saveSettings:(SBSettingsModel *)settings
+         completion:(void (^)(SBSettingsModel * _Nullable, BOOL, NSError * _Nullable))completion {
+	NSDictionary *body = [settings dictionaryRepresentation];
+	[self requestPath:@"/api/settings" method:@"PUT" jsonBody:body timeout:10.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, NO, error);
+			return;
+		}
+		BOOL restartRequired = NO;
+		SBSettingsModel *saved = [self settingsFromJSON:json restartRequired:&restartRequired];
+		completion(saved, restartRequired, nil);
+	}];
+}
+
+- (void)resetSettingsWithCompletion:(void (^)(SBSettingsModel * _Nullable, BOOL, NSError * _Nullable))completion {
+	[self requestPath:@"/api/settings/reset" method:@"POST" jsonBody:@{} timeout:10.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		if (error || !json) {
+			completion(nil, NO, error);
+			return;
+		}
+		BOOL restartRequired = NO;
+		SBSettingsModel *reset = [self settingsFromJSON:json restartRequired:&restartRequired];
+		completion(reset, restartRequired, nil);
 	}];
 }
 

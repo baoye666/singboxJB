@@ -238,7 +238,7 @@ func TestCompileLoyalsoldierDatToSRSAndBuildConfig(t *testing.T) {
 		normalized = append(normalized, nr)
 	}
 
-	st, err := mgr.UpdateFromRemote(context.Background(), normalized, false)
+	st, err := mgr.UpdateFromRemote(context.Background(), normalized, "")
 	if err != nil {
 		t.Fatalf("UpdateFromRemote failed: %v", err)
 	}

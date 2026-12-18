@@ -172,6 +172,9 @@ func collectNetworkSignature(ignoreTun string) networkSignature {
 // startNetworkMonitor 启动运行期切网监听。生命周期由 opsSem 串行化；
 // 监听协程只读采集并在触发时尝试获取 opsSem，不会自动启动核心。
 func (s *Service) startNetworkMonitorLocked(ownTun string) {
+	if !s.settingsSnapshot().NetworkSelfHeal {
+		return
+	}
 	s.netMonMu.Lock()
 	defer s.netMonMu.Unlock()
 	if s.netMonStop != nil {

@@ -32,6 +32,12 @@ FOUNDATION_EXPORT NSString * const SBDaemonErrorFieldKey;
 - (void)saveConfig:(NSString *)configJSON completion:(void (^)(NSString * _Nullable savedJSON, NSError * _Nullable error))completion;
 - (void)resetConfigWithCompletion:(void (^)(NSString * _Nullable savedJSON, NSError * _Nullable error))completion;
 
+/// v0.3.9 持久化设置（dataDir/settings.json），与自定义 config.json 分离。
+- (void)fetchSettingsWithCompletion:(void (^)(SBSettingsModel * _Nullable settings, BOOL restartRequired, NSError * _Nullable error))completion;
+- (void)saveSettings:(SBSettingsModel *)settings
+         completion:(void (^)(SBSettingsModel * _Nullable savedSettings, BOOL restartRequired, NSError * _Nullable error))completion;
+- (void)resetSettingsWithCompletion:(void (^)(SBSettingsModel * _Nullable settings, BOOL restartRequired, NSError * _Nullable error))completion;
+
 - (void)fetchLogsSince:(uint64_t)sinceSeq
             completion:(void (^)(NSArray<SBLogEntryModel *> * _Nullable entries, uint64_t nextSeq, BOOL truncated, NSError * _Nullable error))completion;
 - (void)clearLogsWithCompletion:(void (^)(NSError * _Nullable error))completion;

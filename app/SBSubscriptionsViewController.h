@@ -2,10 +2,11 @@
 
 @interface SBSubscriptionsViewController : UIViewController
 
-/// 订阅页「自动刷新」开关（默认开启，状态存 UserDefaults）。
+/// 缓存的后端自动刷新开关（默认开启；v0.3.9 起持久化在 dataDir/settings.json）。
 + (BOOL)subscriptionAutoRefreshEnabled;
-+ (void)setSubscriptionAutoRefreshEnabled:(BOOL)enabled;
-/// App 启动/回前台时调用：距上次尝试满 6 小时才静默更新全部订阅，失败不弹窗。
++ (void)setSubscriptionAutoRefreshEnabled:(BOOL)enabled
+                              completion:(void (^ _Nullable)(BOOL success, NSError * _Nullable error))completion;
+/// App 启动/回前台时调用：先迁移旧 UserDefaults 偏好，再按后端开关与刷新间隔静默更新全部订阅，失败不弹窗。
 + (void)performAutoRefreshIfDue;
 
 @end

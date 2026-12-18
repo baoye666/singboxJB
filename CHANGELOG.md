@@ -2,6 +2,27 @@
 
 本文件依据清洗后的 Git 历史、提交信息以及各版本实际变更整理，按版本从新到旧排列。历史提交哈希为清洗后的哈希；每个版本的 annotated tag 指向对应提交。
 
+## v0.3.9 (2026-12-19)
+
+### 新增
+
+- **统一设置中心与持久化设置**：首屏节点页导航栏新增齿轮入口（不新增 Tab），提供分组设置页：TUN MTU（1280–9000，默认 1500）、日志级别（warn/info/debug）、绕过局域网、流量嗅探开关、IPv6 模式（仅 IPv4 解析（默认）/禁用 IPv6/优先 IPv4/优先 IPv6）、本机与远程 DNS、规则模式 FakeIP、批量测速并发数（1–12，默认 6）、网络自愈开关、本地混合代理（启用、端口、允许局域网连接）及订阅自动刷新（开关、6/12/24 小时间隔）。设置单独持久化到数据目录 settings.json（临时文件 + fsync + rename 原子写入，0600），不写入 profiles.json；新增 `GET /api/settings`、`PUT /api/settings` 与 `POST /api/settings/reset`。
+- **DNS 地址与 DoH/DoT**：本机/远程 DNS 支持裸 IP[:端口] 及 udp://、tcp://、tls://（DoT）、https://（DoH）格式，按 sing-box v1.15 schema 生成 server/server_port/tls/path（DoH 默认 /dns-query，默认端口 53/53/853/443）；域名型 DNS 自动附加 IP 型 223.5.5.5 的 bootstrap-dns 引导解析，避免解析循环；远程 DNS 保持 detour proxy。
+- **FakeIP（规则模式）**：仅在规则模式且显式开启时生成内存型 fakeip DNS 服务器（IPv4 198.18.0.0/15，默认含 IPv6 2001:2::/48；禁用 IPv6 时省略 IPv6 范围与 AAAA），不写入 cache_file；DNS 规则追加在直连/CN 及回退规则之后，fakeip 不作为 final。
+- **动态状态与重启提示**：状态接口新增 mixed_enabled、mixed_listen、mixed_port、settings_restart_required；App 首屏与主界面不再硬编码 Mixed 127.0.0.1:7890，按运行状态显示当前 Mixed 监听地址或「Mixed 已关闭」；设置页明确保存不会自动启动或重启内核，改动仅在手动重启后生效（网络自愈、测速并发、订阅自动刷新立即生效）。
+- **版本声明升至 0.3.9**：`control`、`Resources/Info.plist`、`cc/Resources/Info.plist`（`CFBundleVersion` 14 → 15）及 `daemon/rules.go` 两处 `SingBoxJB/0.3.9` User-Agent。
+
+### 变更
+
+- 配置生成统一读取设置：默认仅使用内置 Go 协议栈（不写入已弃用的 stack 字段）；流量嗅探仅开关（无已移除的覆盖目标选项）；绕过局域网只控制生成的 ip_is_private 直连规则；IPv6 四种模式映射为 TUN 双栈/IPv4-only 与 DNS 策略 ipv4_only/prefer_ipv4/prefer_ipv6，禁用 IPv6 时同时使用 IPv4-only TUN、去掉 IPv6 路由排除与 AAAA 查询。
+- 本地混合代理默认值：全新安装与恢复默认设置默认关闭、端口 10808；从旧版升级（存在 profiles.json 且无 settings.json）一次性保留开启与端口 7890。关闭时不再生成 mixed 入站，订阅与规则下载也不再硬编码回退 127.0.0.1:7890，而是按当前生效的 mixed 配置决定本地代理回退（自定义模式仅在其配置包含回环可达 mixed 入站时启用）。
+- 订阅自动刷新开关与间隔改存后端设置：App 启动/回到前台时读取后端设置并按 6/12/24 小时间隔检查，仍不做 daemon 定时任务；旧版 UserDefaults 开关首次迁移仅在后端 PUT 成功后标记完成并清理旧键。
+- 设置保存前会对生成配置做 sing-box JSON 结构校验，不绑定端口、不拉起 TUN；校验失败时不回显 DNS 原文或凭据；settings.json 单字段非法时逐字段回退默认值并记录脱敏警告；自定义模式保存设置不会改写或覆盖 config.json，恢复默认设置仅重置设置项，不影响节点、订阅、路由规则或自定义配置。
+
+### 主要涉及
+
+`daemon/settings.go`、`daemon/settings_service.go`、`daemon/config_gen.go`、`daemon/service.go`、`daemon/api.go`、`daemon/ping_job.go`、`daemon/network_selfheal.go`、`daemon/rules.go`、`daemon/latency.go`、`daemon/subscription_update.go`、`app/SBModels.{h,m}`、`app/SBDaemonClient.{h,m}`、`app/SBSettingsViewController.{h,m}`、`app/SBNodesViewController.m`、`app/SBMainViewController.m`、`app/SBSubscriptionsViewController.{h,m}`、`Makefile`、`control`、`Resources/Info.plist`、`cc/Resources/Info.plist`、`README.md`。
+
 ## v0.3.8 (2026-12-18)
 
 ### 新增

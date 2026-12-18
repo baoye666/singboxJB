@@ -83,6 +83,19 @@ func newPingJobManager(onResults func(map[string]LatencyResult)) *pingJobManager
 	}
 }
 
+// SetConcurrency 线程安全地更新后续测速任务使用的并发数。
+func (m *pingJobManager) SetConcurrency(n int) {
+	m.mu.Lock()
+	m.concurrency = n
+	m.mu.Unlock()
+}
+
+func (m *pingJobManager) currentConcurrency() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.concurrency
+}
+
 // selectPingTargets 解析请求中的节点 ID；未指定时表示全部节点。仅测试当前存在的节点，
 // 并限制单次任务最多 300 个节点，避免占满文件描述符或长时间运行。
 func selectPingTargets(nodes []Node, requested []string) ([]Node, error) {
@@ -222,7 +235,7 @@ func (m *pingJobManager) Cancel(id string) (*PingJob, bool) {
 func (m *pingJobManager) run(job *pingJobRecord, ctx context.Context, targets []Node) {
 	defer job.cancel()
 
-	workers := m.concurrency
+	workers := m.currentConcurrency()
 	if workers < 1 {
 		workers = 1
 	}

@@ -5,6 +5,15 @@ static NSString *SBStr(id obj) {
 }
 
 @implementation SBStatusModel
+
+- (NSString *)mixedAddressText {
+	if (!self.mixedEnabled) {
+		return @"Mixed 已关闭";
+	}
+	NSString *host = self.mixedListen.length > 0 ? self.mixedListen : @"127.0.0.1";
+	return [NSString stringWithFormat:@"Mixed %@:%ld", host, (long)self.mixedPort];
+}
+
 @end
 
 @implementation SBTrackStatModel
@@ -322,6 +331,54 @@ static NSString *SBStr(id obj) {
 	}
 	m.nodes = nodes;
 	return m;
+}
+
+@end
+
+@implementation SBSettingsModel
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+	SBSettingsModel *m = [[SBSettingsModel alloc] init];
+	m.version = [dict[@"version"] integerValue];
+	m.mtu = [dict[@"mtu"] integerValue];
+	NSString *logLevel = SBStr(dict[@"log_level"]);
+	m.logLevel = logLevel.length > 0 ? logLevel : @"info";
+	m.bypassLAN = [dict[@"bypass_lan"] boolValue];
+	m.sniffEnabled = [dict[@"sniff_enabled"] boolValue];
+	NSString *ipv6Mode = SBStr(dict[@"ipv6_mode"]);
+	m.ipv6Mode = ipv6Mode.length > 0 ? ipv6Mode : @"ipv4_only";
+	m.localDNS = SBStr(dict[@"local_dns"]);
+	m.remoteDNS = SBStr(dict[@"remote_dns"]);
+	m.fakeIPEnabled = [dict[@"fake_ip_enabled"] boolValue];
+	m.networkSelfHeal = [dict[@"network_self_heal"] boolValue];
+	m.pingConcurrency = [dict[@"ping_concurrency"] integerValue];
+	m.mixedEnabled = [dict[@"mixed_enabled"] boolValue];
+	m.mixedPort = [dict[@"mixed_port"] integerValue];
+	m.mixedAllowLAN = [dict[@"mixed_allow_lan"] boolValue];
+	m.subscriptionAutoRefresh = [dict[@"subscription_auto_refresh"] boolValue];
+	m.subscriptionRefreshIntervalHours = [dict[@"subscription_refresh_interval_hours"] integerValue];
+	return m;
+}
+
+- (NSDictionary *)dictionaryRepresentation {
+	return @{
+		@"version": @(self.version > 0 ? self.version : 1),
+		@"mtu": @(self.mtu),
+		@"log_level": self.logLevel ?: @"info",
+		@"bypass_lan": @(self.bypassLAN),
+		@"sniff_enabled": @(self.sniffEnabled),
+		@"ipv6_mode": self.ipv6Mode ?: @"ipv4_only",
+		@"local_dns": self.localDNS ?: @"",
+		@"remote_dns": self.remoteDNS ?: @"",
+		@"fake_ip_enabled": @(self.fakeIPEnabled),
+		@"network_self_heal": @(self.networkSelfHeal),
+		@"ping_concurrency": @(self.pingConcurrency),
+		@"mixed_enabled": @(self.mixedEnabled),
+		@"mixed_port": @(self.mixedPort),
+		@"mixed_allow_lan": @(self.mixedAllowLAN),
+		@"subscription_auto_refresh": @(self.subscriptionAutoRefresh),
+		@"subscription_refresh_interval_hours": @(self.subscriptionRefreshIntervalHours),
+	};
 }
 
 @end

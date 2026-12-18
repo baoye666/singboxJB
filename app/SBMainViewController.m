@@ -332,8 +332,8 @@ static const NSUInteger kMaxDisplayedLogEntries = 1200;
 				(long)status.pid, [self formatDuration:status.uptimeSec], [extVPN componentsJoinedByString:@", "]];
 		} else {
 			self.statusDetailLabel.textColor = [UIColor secondaryLabelColor];
-			self.statusDetailLabel.text = [NSString stringWithFormat:@"PID: %ld · 运行时长: %@ · Mixed: 127.0.0.1:7890",
-				(long)status.pid, [self formatDuration:status.uptimeSec]];
+			self.statusDetailLabel.text = [NSString stringWithFormat:@"PID: %ld · 运行时长: %@ · %@",
+				(long)status.pid, [self formatDuration:status.uptimeSec], [status mixedAddressText]];
 		}
 		[self updateActionButtonForRunning:YES enabled:YES];
 	} else {

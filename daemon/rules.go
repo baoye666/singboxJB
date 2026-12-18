@@ -467,7 +467,7 @@ func collectRequiredCategories(rules []RoutingRule, includeDefaults bool) (geosi
 }
 
 // UpdateFromRemote 从 Loyalsoldier 官方源拉取最新路由资源并编译当前规则集需要的 .srs 文件。
-func (m *RuleResourceManager) UpdateFromRemote(ctx context.Context, rules []RoutingRule, tryLocalProxy bool) (RoutingResourceStatus, error) {
+func (m *RuleResourceManager) UpdateFromRemote(ctx context.Context, rules []RoutingRule, proxyURL string) (RoutingResourceStatus, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -479,7 +479,7 @@ func (m *RuleResourceManager) UpdateFromRemote(ctx context.Context, rules []Rout
 	if len(geositeCats) > 0 {
 		geositePath := filepath.Join(m.rulesDir, "geosite.dat")
 		geositeTmp := geositePath + ".tmp"
-		if err := downloadFirstValidFile(ctx, geositeDatMirrors, geositeTmp, tryLocalProxy, maxGeoDatDownloadBytes); err != nil {
+		if err := downloadFirstValidFile(ctx, geositeDatMirrors, geositeTmp, proxyURL, maxGeoDatDownloadBytes); err != nil {
 			st := m.buildStatusLocked(rules)
 			st.LastError = "下载 Loyalsoldier geosite.dat 失败: " + err.Error()
 			m.writeMetadataLocked(st)
@@ -505,7 +505,7 @@ func (m *RuleResourceManager) UpdateFromRemote(ctx context.Context, rules []Rout
 	if len(geoipCats) > 0 {
 		var fallbackCats []string
 		for _, cat := range geoipCats {
-			if info, ok := m.fetchAndSaveGeoIPSRS(ctx, cat, nowStr, tryLocalProxy); ok {
+			if info, ok := m.fetchAndSaveGeoIPSRS(ctx, cat, nowStr, proxyURL); ok {
 				metaMap[info.Tag] = info
 			} else {
 				fallbackCats = append(fallbackCats, cat)
@@ -514,7 +514,7 @@ func (m *RuleResourceManager) UpdateFromRemote(ctx context.Context, rules []Rout
 		if len(fallbackCats) > 0 {
 			geoipPath := filepath.Join(m.rulesDir, "geoip.dat")
 			geoipTmp := geoipPath + ".tmp"
-			if err := downloadFirstValidFile(ctx, geoipDatMirrors, geoipTmp, tryLocalProxy, maxGeoDatDownloadBytes); err != nil {
+			if err := downloadFirstValidFile(ctx, geoipDatMirrors, geoipTmp, proxyURL, maxGeoDatDownloadBytes); err != nil {
 				st := m.buildStatusLocked(rules)
 				st.LastError = fmt.Sprintf("获取 geoip (%s) 失败: %v", strings.Join(fallbackCats, ","), err)
 				m.writeMetadataLocked(st)
@@ -559,7 +559,7 @@ func (m *RuleResourceManager) UpdateFromRemote(ctx context.Context, rules []Rout
 
 // EnsureMissingForRules 为用户新增/修改的规则确保本地 .srs 存在：
 // 优先从本地 geosite.dat / geoip.dat 毫秒级提取；对于缺失的 geoip 分类尝试按需拉取对应 .srs。
-func (m *RuleResourceManager) EnsureMissingForRules(ctx context.Context, rules []RoutingRule, tryLocalProxy bool) error {
+func (m *RuleResourceManager) EnsureMissingForRules(ctx context.Context, rules []RoutingRule, proxyURL string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -607,7 +607,7 @@ func (m *RuleResourceManager) EnsureMissingForRules(ctx context.Context, rules [
 		}
 		var stillMissing []string
 		for _, cat := range missingGI {
-			if _, ok := m.fetchAndSaveGeoIPSRS(ctx, cat, nowStr, tryLocalProxy); !ok {
+			if _, ok := m.fetchAndSaveGeoIPSRS(ctx, cat, nowStr, proxyURL); !ok {
 				stillMissing = append(stillMissing, cat)
 			}
 		}
@@ -621,7 +621,7 @@ func (m *RuleResourceManager) EnsureMissingForRules(ctx context.Context, rules [
 	return nil
 }
 
-func (m *RuleResourceManager) fetchAndSaveGeoIPSRS(ctx context.Context, cat, nowStr string, tryLocalProxy bool) (CompiledRuleSetInfo, bool) {
+func (m *RuleResourceManager) fetchAndSaveGeoIPSRS(ctx context.Context, cat, nowStr string, proxyURL string) (CompiledRuleSetInfo, bool) {
 	if strings.ContainsAny(cat, "@!") {
 		return CompiledRuleSetInfo{}, false
 	}
@@ -631,7 +631,7 @@ func (m *RuleResourceManager) fetchAndSaveGeoIPSRS(ctx context.Context, cat, now
 	for _, tpl := range geoipSRSMirrorTemplates {
 		urls = append(urls, fmt.Sprintf(tpl, url.PathEscape(cat)))
 	}
-	data, err := fetchFirstValidSRS(ctx, urls, tryLocalProxy)
+	data, err := fetchFirstValidSRS(ctx, urls, proxyURL)
 	if err != nil {
 		return CompiledRuleSetInfo{}, false
 	}
@@ -1103,10 +1103,10 @@ func walkProtoBytes(buf []byte, fn func(fieldNum uint64, wireType uint8, valByte
 
 // ---------- 网络下载与校验辅助 ----------
 
-func fetchFirstValidSRS(ctx context.Context, urls []string, tryLocalProxy bool) ([]byte, error) {
+func fetchFirstValidSRS(ctx context.Context, urls []string, proxyURL string) ([]byte, error) {
 	var lastErr error
 	for _, u := range urls {
-		data, err := fetchURLBytes(ctx, u, tryLocalProxy, maxSRSFileBytes)
+		data, err := fetchURLBytes(ctx, u, proxyURL, maxSRSFileBytes)
 		if err != nil {
 			lastErr = err
 			continue
@@ -1123,10 +1123,10 @@ func fetchFirstValidSRS(ctx context.Context, urls []string, tryLocalProxy bool) 
 	return nil, lastErr
 }
 
-func downloadFirstValidFile(ctx context.Context, urls []string, destPath string, tryLocalProxy bool, maxBytes int64) error {
+func downloadFirstValidFile(ctx context.Context, urls []string, destPath string, proxyURL string, maxBytes int64) error {
 	var lastErr error
 	for _, u := range urls {
-		if err := downloadURLToFile(ctx, u, destPath, tryLocalProxy, maxBytes); err != nil {
+		if err := downloadURLToFile(ctx, u, destPath, proxyURL, maxBytes); err != nil {
 			lastErr = err
 			_ = os.Remove(destPath)
 			continue
@@ -1139,22 +1139,26 @@ func downloadFirstValidFile(ctx context.Context, urls []string, destPath string,
 	return lastErr
 }
 
-func runWithProxyFallback(tryLocalProxy bool, fn func(transport *http.Transport) error) error {
+func runWithProxyFallback(proxyAddress string, fn func(transport *http.Transport) error) error {
 	err := fn(nil)
-	if err == nil || !tryLocalProxy {
+	if err == nil || proxyAddress == "" {
 		return err
 	}
-	proxyURL, _ := url.Parse("http://127.0.0.1:7890")
-	proxyTransport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+	parsedProxy, parseErr := url.Parse(proxyAddress)
+	if parseErr != nil || parsedProxy.Scheme == "" || parsedProxy.Host == "" {
+		return err
+	}
+	proxyTransport := &http.Transport{Proxy: http.ProxyURL(parsedProxy)}
+	defer proxyTransport.CloseIdleConnections()
 	if proxyErr := fn(proxyTransport); proxyErr == nil {
 		return nil
 	}
 	return err
 }
 
-func fetchURLBytes(ctx context.Context, targetURL string, tryLocalProxy bool, maxBytes int64) ([]byte, error) {
+func fetchURLBytes(ctx context.Context, targetURL string, proxyURL string, maxBytes int64) ([]byte, error) {
 	var result []byte
-	err := runWithProxyFallback(tryLocalProxy, func(transport *http.Transport) error {
+	err := runWithProxyFallback(proxyURL, func(transport *http.Transport) error {
 		data, err := fetchBytesWithTransport(ctx, targetURL, transport, maxBytes)
 		if err == nil {
 			result = data
@@ -1173,7 +1177,7 @@ func fetchBytesWithTransport(ctx context.Context, targetURL string, transport *h
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "SingBoxJB/0.3.8")
+	req.Header.Set("User-Agent", "SingBoxJB/0.3.9")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -1192,8 +1196,8 @@ func fetchBytesWithTransport(ctx context.Context, targetURL string, transport *h
 	return data, nil
 }
 
-func downloadURLToFile(ctx context.Context, targetURL, destPath string, tryLocalProxy bool, maxBytes int64) error {
-	return runWithProxyFallback(tryLocalProxy, func(transport *http.Transport) error {
+func downloadURLToFile(ctx context.Context, targetURL, destPath string, proxyURL string, maxBytes int64) error {
+	return runWithProxyFallback(proxyURL, func(transport *http.Transport) error {
 		return downloadToFileWithTransport(ctx, targetURL, destPath, transport, maxBytes)
 	})
 }
@@ -1207,7 +1211,7 @@ func downloadToFileWithTransport(ctx context.Context, targetURL, destPath string
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "SingBoxJB/0.3.8")
+	req.Header.Set("User-Agent", "SingBoxJB/0.3.9")
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

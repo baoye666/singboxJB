@@ -119,11 +119,12 @@ func ParseSubscriptionUserInfo(header string) *SubscriptionUserInfo {
 	return info
 }
 
-// FetchSubscription 拉取订阅正文及 Subscription-Userinfo；直连失败且允许时回退本地 mixed 代理。
-func FetchSubscription(ctx context.Context, subURL string, tryLocalProxy bool) (SubscriptionFetchResult, error) {
+// FetchSubscription 拉取订阅正文及 Subscription-Userinfo；直连失败且配置了本地混合代理时回退。
+func FetchSubscription(ctx context.Context, subURL string, proxyAddress string) (SubscriptionFetchResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	tryLocalProxy := proxyAddress != ""
 	directCtx, cancelDirect := directSubscriptionAttemptContext(ctx, tryLocalProxy)
 	body, info, err := fetchURLWithTransport(directCtx, subURL, nil)
 	cancelDirect()
@@ -134,9 +135,12 @@ func FetchSubscription(ctx context.Context, subURL string, tryLocalProxy bool) (
 		return SubscriptionFetchResult{}, sanitizeFetchError(err)
 	}
 
-	proxyURL, _ := url.Parse("http://127.0.0.1:7890")
+	parsedProxy, parseErr := url.Parse(proxyAddress)
+	if parseErr != nil || parsedProxy.Scheme == "" || parsedProxy.Host == "" {
+		return SubscriptionFetchResult{}, sanitizeFetchError(err)
+	}
 	proxyTransport := &http.Transport{
-		Proxy: http.ProxyURL(proxyURL),
+		Proxy: http.ProxyURL(parsedProxy),
 	}
 	defer proxyTransport.CloseIdleConnections()
 	bodyProxy, infoProxy, proxyErr := fetchURLWithTransport(ctx, subURL, proxyTransport)
@@ -173,8 +177,8 @@ func directSubscriptionAttemptContext(ctx context.Context, tryLocalProxy bool) (
 }
 
 // FetchSubscriptionContent 拉取订阅原始内容；保留旧接口，供简单调用方使用。
-func FetchSubscriptionContent(ctx context.Context, subURL string, tryLocalProxy bool) (string, error) {
-	result, err := FetchSubscription(ctx, subURL, tryLocalProxy)
+func FetchSubscriptionContent(ctx context.Context, subURL string, proxyAddress string) (string, error) {
+	result, err := FetchSubscription(ctx, subURL, proxyAddress)
 	if err != nil {
 		return "", err
 	}

@@ -3,10 +3,12 @@
 #import "SBModels.h"
 #import "SBQRScannerViewController.h"
 
-static NSString *const kSBSubscriptionAutoRefreshEnabledKey = @"SBSubscriptionAutoRefreshEnabled";
+static NSString *const kSBSubscriptionAutoRefreshLegacyEnabledKey = @"SBSubscriptionAutoRefreshEnabled";
+static NSString *const kSBSubscriptionAutoRefreshMigratedKey = @"SBSubscriptionAutoRefreshMigratedV039";
 static NSString *const kSBSubscriptionAutoRefreshLastAttemptKey = @"SBSubscriptionAutoRefreshLastAttemptAt";
-static const NSTimeInterval kSBSubscriptionAutoRefreshInterval = 6 * 60 * 60;
 static BOOL sSBSubscriptionAutoRefreshInFlight = NO;
+static BOOL sSBSubscriptionAutoRefreshEnabled = YES;
+static NSInteger sSBSubscriptionRefreshIntervalHours = 6;
 static NSString *const kSBSubscriptionsAutoRefreshFinishedNotification = @"SBSubscriptionsAutoRefreshFinishedNotification";
 
 static NSString *SBSubFormatBytes(int64_t bytes) {
@@ -141,6 +143,7 @@ static NSString *SBSubUsageText(SBSubscriptionUserInfoModel * _Nullable info) {
 @property (nonatomic, strong) UILabel *emptyLabel;
 @property (nonatomic, strong) NSArray<SBSubscriptionModel *> *subscriptions;
 @property (nonatomic, strong) UISwitch *autoRefreshSwitch;
+@property (nonatomic, strong) UILabel *autoRefreshLabel;
 @end
 
 @implementation SBSubscriptionsViewController
@@ -215,8 +218,9 @@ static NSString *SBSubUsageText(SBSubscriptionUserInfoModel * _Nullable info) {
 	label.translatesAutoresizingMaskIntoConstraints = NO;
 	label.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
 	label.textColor = [UIColor secondaryLabelColor];
-	label.text = @"自动刷新（每 6 小时）";
+	label.text = [NSString stringWithFormat:@"自动刷新（每 %ld 小时）", (long)[SBSubscriptionsViewController subscriptionRefreshIntervalHours]];
 	[header addSubview:label];
+	self.autoRefreshLabel = label;
 
 	self.autoRefreshSwitch = [[UISwitch alloc] init];
 	self.autoRefreshSwitch.translatesAutoresizingMaskIntoConstraints = NO;
@@ -236,6 +240,19 @@ static NSString *SBSubUsageText(SBSubscriptionUserInfoModel * _Nullable info) {
 - (void)viewWillAppear:(BOOL)animated {
 	[super viewWillAppear:animated];
 	[self loadSubscriptions];
+	__weak typeof(self) weakSelf = self;
+	[[SBDaemonClient sharedClient] fetchSettingsWithCompletion:^(SBSettingsModel * _Nullable settings, BOOL restartRequired, NSError * _Nullable error) {
+		if (error || !settings) {
+			return;
+		}
+		[SBSubscriptionsViewController applySettingsToCache:settings];
+		__strong typeof(weakSelf) strongSelf = weakSelf;
+		if (!strongSelf) {
+			return;
+		}
+		strongSelf.autoRefreshSwitch.on = settings.subscriptionAutoRefresh;
+		strongSelf.autoRefreshLabel.text = [NSString stringWithFormat:@"自动刷新（每 %ld 小时）", (long)[SBSubscriptionsViewController subscriptionRefreshIntervalHours]];
+	}];
 }
 
 - (void)loadSubscriptions {
@@ -430,7 +447,17 @@ static NSString *SBSubUsageText(SBSubscriptionUserInfoModel * _Nullable info) {
 #pragma mark - 自动刷新
 
 - (void)autoRefreshSwitchChanged:(UISwitch *)sender {
-	[SBSubscriptionsViewController setSubscriptionAutoRefreshEnabled:sender.on];
+	BOOL desired = sender.on;
+	sender.enabled = NO;
+	[SBSubscriptionsViewController setSubscriptionAutoRefreshEnabled:desired completion:^(BOOL success, NSError * _Nullable error) {
+		sender.enabled = YES;
+		if (!success) {
+			[sender setOn:!desired animated:YES];
+			[self showAlertTitle:@"保存失败" message:error.localizedDescription ?: @"无法更新自动刷新设置"];
+			return;
+		}
+		self.autoRefreshLabel.text = [NSString stringWithFormat:@"自动刷新（每 %ld 小时）", (long)[SBSubscriptionsViewController subscriptionRefreshIntervalHours]];
+	}];
 }
 
 - (void)autoRefreshDidFinish:(NSNotification *)notification {
@@ -444,34 +471,115 @@ static NSString *SBSubUsageText(SBSubscriptionUserInfoModel * _Nullable info) {
 }
 
 + (BOOL)subscriptionAutoRefreshEnabled {
-	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-	if ([defaults objectForKey:kSBSubscriptionAutoRefreshEnabledKey] == nil) {
-		return YES;
-	}
-	return [defaults boolForKey:kSBSubscriptionAutoRefreshEnabledKey];
+	return sSBSubscriptionAutoRefreshEnabled;
 }
 
-+ (void)setSubscriptionAutoRefreshEnabled:(BOOL)enabled {
-	[[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kSBSubscriptionAutoRefreshEnabledKey];
++ (NSInteger)subscriptionRefreshIntervalHours {
+	return sSBSubscriptionRefreshIntervalHours;
+}
+
++ (void)applySettingsToCache:(SBSettingsModel *)settings {
+	if (!settings) {
+		return;
+	}
+	sSBSubscriptionAutoRefreshEnabled = settings.subscriptionAutoRefresh;
+	NSInteger hours = settings.subscriptionRefreshIntervalHours;
+	if (hours != 6 && hours != 12 && hours != 24) {
+		hours = 6;
+	}
+	sSBSubscriptionRefreshIntervalHours = hours;
+}
+
++ (void)setSubscriptionAutoRefreshEnabled:(BOOL)enabled
+                              completion:(void (^ _Nullable)(BOOL, NSError * _Nullable))completion {
+	[[SBDaemonClient sharedClient] fetchSettingsWithCompletion:^(SBSettingsModel * _Nullable settings, BOOL restartRequired, NSError * _Nullable error) {
+		if (error || !settings) {
+			if (completion) completion(NO, error);
+			return;
+		}
+		settings.subscriptionAutoRefresh = enabled;
+		[[SBDaemonClient sharedClient] saveSettings:settings completion:^(SBSettingsModel * _Nullable saved, BOOL restartRequiredAfterSave, NSError * _Nullable saveError) {
+			if (saveError || !saved) {
+				if (completion) completion(NO, saveError);
+				return;
+			}
+			[self applySettingsToCache:saved];
+			if (completion) completion(YES, nil);
+		}];
+	}];
+}
+
+/// 旧版开关存放在本地 UserDefaults；只有后端保存成功后才标记迁移完成并移除旧键。
++ (void)migrateLegacyAutoRefreshPreferenceWithCompletion:(void (^)(BOOL ready))completion {
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	if ([defaults boolForKey:kSBSubscriptionAutoRefreshMigratedKey]) {
+		completion(YES);
+		return;
+	}
+	if ([defaults objectForKey:kSBSubscriptionAutoRefreshLegacyEnabledKey] == nil) {
+		[defaults setBool:YES forKey:kSBSubscriptionAutoRefreshMigratedKey];
+		completion(YES);
+		return;
+	}
+	BOOL legacyEnabled = [defaults boolForKey:kSBSubscriptionAutoRefreshLegacyEnabledKey];
+	[[SBDaemonClient sharedClient] fetchSettingsWithCompletion:^(SBSettingsModel * _Nullable settings, BOOL restartRequired, NSError * _Nullable error) {
+		if (error || !settings) {
+			completion(NO);
+			return;
+		}
+		settings.subscriptionAutoRefresh = legacyEnabled;
+		[[SBDaemonClient sharedClient] saveSettings:settings completion:^(SBSettingsModel * _Nullable saved, BOOL restartRequiredAfterSave, NSError * _Nullable saveError) {
+			if (saveError || !saved) {
+				completion(NO);
+				return;
+			}
+			[defaults setBool:YES forKey:kSBSubscriptionAutoRefreshMigratedKey];
+			[defaults removeObjectForKey:kSBSubscriptionAutoRefreshLegacyEnabledKey];
+			[self applySettingsToCache:saved];
+			completion(YES);
+		}];
+	}];
 }
 
 + (void)performAutoRefreshIfDue {
-	if (![self subscriptionAutoRefreshEnabled] || sSBSubscriptionAutoRefreshInFlight) {
-		return;
-	}
-	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-	NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-	NSTimeInterval lastAttempt = [defaults doubleForKey:kSBSubscriptionAutoRefreshLastAttemptKey];
-	if (lastAttempt > 0.0 && now >= lastAttempt && now - lastAttempt < kSBSubscriptionAutoRefreshInterval) {
+	if (sSBSubscriptionAutoRefreshInFlight) {
 		return;
 	}
 	sSBSubscriptionAutoRefreshInFlight = YES;
-	[defaults setDouble:now forKey:kSBSubscriptionAutoRefreshLastAttemptKey];
-	[[SBDaemonClient sharedClient] updateAllSubscriptionsWithCompletion:^(NSArray<SBSubscriptionUpdateResultModel *> * _Nullable results, SBProfileStateModel * _Nullable state, SBStatusModel * _Nullable status, NSError * _Nullable error) {
-		sSBSubscriptionAutoRefreshInFlight = NO;
-		if (state) {
-			[[NSNotificationCenter defaultCenter] postNotificationName:kSBSubscriptionsAutoRefreshFinishedNotification object:state];
+	[self migrateLegacyAutoRefreshPreferenceWithCompletion:^(BOOL ready) {
+		if (!ready) {
+			sSBSubscriptionAutoRefreshInFlight = NO;
+			return;
 		}
+		[[SBDaemonClient sharedClient] fetchSettingsWithCompletion:^(SBSettingsModel * _Nullable settings, BOOL restartRequired, NSError * _Nullable error) {
+			if (error || !settings) {
+				sSBSubscriptionAutoRefreshInFlight = NO;
+				return;
+			}
+			[self applySettingsToCache:settings];
+			if (!sSBSubscriptionAutoRefreshEnabled) {
+				sSBSubscriptionAutoRefreshInFlight = NO;
+				return;
+			}
+			NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+			NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+			NSTimeInterval interval = (NSTimeInterval)sSBSubscriptionRefreshIntervalHours * 60.0 * 60.0;
+			if (interval <= 0.0) {
+				interval = 6.0 * 60.0 * 60.0;
+			}
+			NSTimeInterval lastAttempt = [defaults doubleForKey:kSBSubscriptionAutoRefreshLastAttemptKey];
+			if (lastAttempt > 0.0 && now >= lastAttempt && now - lastAttempt < interval) {
+				sSBSubscriptionAutoRefreshInFlight = NO;
+				return;
+			}
+			[defaults setDouble:now forKey:kSBSubscriptionAutoRefreshLastAttemptKey];
+			[[SBDaemonClient sharedClient] updateAllSubscriptionsWithCompletion:^(NSArray<SBSubscriptionUpdateResultModel *> * _Nullable results, SBProfileStateModel * _Nullable state, SBStatusModel * _Nullable status, NSError * _Nullable error) {
+				sSBSubscriptionAutoRefreshInFlight = NO;
+				if (state) {
+					[[NSNotificationCenter defaultCenter] postNotificationName:kSBSubscriptionsAutoRefreshFinishedNotification object:state];
+				}
+			}];
+		}];
 	}];
 }
 

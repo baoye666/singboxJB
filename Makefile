@@ -27,6 +27,7 @@ SingBoxJB_FILES = \
 	app/SBConnectionsViewController.m \
 	app/SBSubscriptionsViewController.m \
 	app/SBConfigViewController.m \
+	app/SBSettingsViewController.m \
 	app/SBMainViewController.m
 
 SingBoxJB_FRAMEWORKS = UIKit Foundation CFNetwork NetworkExtension AVFoundation CoreImage PhotosUI

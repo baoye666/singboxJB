@@ -7,6 +7,7 @@
 #import "SBNodeShareViewController.h"
 #import "SBQRScannerViewController.h"
 #import "SBVPNDetector.h"
+#import "SBSettingsViewController.h"
 
 static NSString *const kSBGroupAllID = @"__all__";
 static NSString *const kSBGroupManualID = @"manual";
@@ -436,13 +437,23 @@ static void SBNodePingCountResults(NSDictionary<NSString *, NSDictionary *> *res
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (void)openSettingsTapped {
+	SBSettingsViewController *controller = [[SBSettingsViewController alloc] init];
+	[self.navigationController pushViewController:controller animated:YES];
+}
+
 - (void)setupNavigationBar {
 	UIBarButtonItem *pingItem = [[UIBarButtonItem alloc] initWithTitle:@"测速"
 	                                                             style:UIBarButtonItemStylePlain
 	                                                            target:nil
 	                                                            action:NULL];
 	self.pingItem = pingItem;
-	self.navigationItem.leftBarButtonItem = pingItem;
+	UIBarButtonItem *settingsItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
+	                                                                style:UIBarButtonItemStylePlain
+	                                                               target:self
+	                                                               action:@selector(openSettingsTapped)];
+	settingsItem.accessibilityLabel = @"设置";
+	self.navigationItem.leftBarButtonItems = @[settingsItem, pingItem];
 
 	UIBarButtonItem *sortItem = [[UIBarButtonItem alloc] initWithTitle:@"排序"
 	                                                             style:UIBarButtonItemStylePlain
@@ -959,8 +970,8 @@ static void SBNodePingCountResults(NSDictionary<NSString *, NSDictionary *> *res
 				nodeDesc, [extVPN componentsJoinedByString:@", "]];
 		} else {
 			self.statusDetailLabel.textColor = [UIColor secondaryLabelColor];
-			self.statusDetailLabel.text = [NSString stringWithFormat:@"节点: %@ · 时长 %@",
-				nodeDesc, [self formatDuration:status.uptimeSec]];
+			self.statusDetailLabel.text = [NSString stringWithFormat:@"节点: %@ · 时长 %@ · %@",
+				nodeDesc, [self formatDuration:status.uptimeSec], [status mixedAddressText]];
 		}
 		[self startTrafficPolling];
 		[self updateActionButtonForRunning:YES enabled:YES];
@@ -978,7 +989,7 @@ static void SBNodePingCountResults(NSDictionary<NSString *, NSDictionary *> *res
 			self.statusDetailLabel.text = [NSString stringWithFormat:@"上次错误: %@", status.lastError];
 		} else {
 			self.statusDetailLabel.textColor = [UIColor secondaryLabelColor];
-			self.statusDetailLabel.text = [NSString stringWithFormat:@"当前节点: %@ · Mixed 127.0.0.1:7890", nodeDesc];
+			self.statusDetailLabel.text = [NSString stringWithFormat:@"当前节点: %@ · %@", nodeDesc, [status mixedAddressText]];
 		}
 		[self updateActionButtonForRunning:NO enabled:YES];
 	}

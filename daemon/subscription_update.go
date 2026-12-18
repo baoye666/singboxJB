@@ -174,7 +174,7 @@ func (s *Service) runSubscriptionUpdate(sub Subscription) subscriptionUpdateResu
 	fetchCtx, cancel := context.WithTimeout(context.Background(), subscriptionUpdateFetchTimeout)
 	defer cancel()
 
-	fetched, err := FetchSubscription(fetchCtx, sub.URL, s.IsRunning())
+	fetched, err := FetchSubscription(fetchCtx, sub.URL, s.localProxyURLForFetch())
 	if err != nil {
 		return s.recordSubscriptionFailure(sub, "fetch", sanitizeSubscriptionUpdateMessage(err))
 	}

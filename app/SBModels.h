@@ -20,6 +20,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *lastNetworkResetKind;
 @property (nonatomic, copy) NSString *lastNetworkResetReason;
 @property (nonatomic, copy) NSString *lastNetworkResetError;
+@property (nonatomic, assign) BOOL mixedEnabled;
+@property (nonatomic, copy) NSString *mixedListen;
+@property (nonatomic, assign) NSInteger mixedPort;
+@property (nonatomic, assign) BOOL settingsRestartRequired;
+/// 根据后端状态生成动态混合代理摘要（关闭时显示“Mixed 已关闭”）。
+- (NSString *)mixedAddressText;
 @end
 
 /// 单条流量通道的速率与累计值，单位均为字节。
@@ -188,6 +194,28 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *subscriptionURL;
 @property (nonatomic, copy) NSString *suggestedName;
 + (instancetype)fromDictionary:(NSDictionary *)dict;
+@end
+
+/// /api/settings 返回的后端设置项（v0.3.9）。
+@interface SBSettingsModel : NSObject
+@property (nonatomic, assign) NSInteger version;
+@property (nonatomic, assign) NSInteger mtu;
+@property (nonatomic, copy) NSString *logLevel;
+@property (nonatomic, assign) BOOL bypassLAN;
+@property (nonatomic, assign) BOOL sniffEnabled;
+@property (nonatomic, copy) NSString *ipv6Mode;
+@property (nonatomic, copy) NSString *localDNS;
+@property (nonatomic, copy) NSString *remoteDNS;
+@property (nonatomic, assign) BOOL fakeIPEnabled;
+@property (nonatomic, assign) BOOL networkSelfHeal;
+@property (nonatomic, assign) NSInteger pingConcurrency;
+@property (nonatomic, assign) BOOL mixedEnabled;
+@property (nonatomic, assign) NSInteger mixedPort;
+@property (nonatomic, assign) BOOL mixedAllowLAN;
+@property (nonatomic, assign) BOOL subscriptionAutoRefresh;
+@property (nonatomic, assign) NSInteger subscriptionRefreshIntervalHours;
++ (instancetype)fromDictionary:(NSDictionary *)dict;
+- (NSDictionary *)dictionaryRepresentation;
 @end
 
 @interface SBProfileStateModel : NSObject

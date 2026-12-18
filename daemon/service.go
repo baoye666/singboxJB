@@ -41,73 +41,6 @@ func (e *ExternalVPNConflictError) Error() string {
 	return "external system VPN is active on " + strings.Join(e.Interfaces, ", ")
 }
 
-// DefaultConfigJSON 提供开箱即用的 Rootless utun 基础骨架配置（双栈路由防止 IPv6 流量绕过）。
-const DefaultConfigJSON = `{
-  "log": {
-    "level": "info",
-    "timestamp": false
-  },
-  "dns": {
-    "servers": [
-      {
-        "tag": "local",
-        "type": "udp",
-        "server": "223.5.5.5"
-      }
-    ],
-    "final": "local",
-    "strategy": "ipv4_only"
-  },
-  "inbounds": [
-    {
-      "type": "tun",
-      "tag": "tun-in",
-      "address": [
-        "172.19.0.1/30",
-        "fdfe:dcba:9876::1/126"
-      ],
-      "mtu": 1500,
-      "auto_route": true,
-      "strict_route": false,
-      "route_exclude_address": [
-        "127.0.0.0/8",
-        "169.254.0.0/16",
-        "224.0.0.0/4",
-        "255.255.255.255/32",
-        "::1/128",
-        "fe80::/10",
-        "ff00::/8"
-      ]
-    },
-    {
-      "type": "mixed",
-      "tag": "mixed-in",
-      "listen": "127.0.0.1",
-      "listen_port": 7890
-    }
-  ],
-  "outbounds": [
-    {
-      "type": "direct",
-      "tag": "direct"
-    }
-  ],
-  "route": {
-    "rules": [
-      {
-        "action": "sniff"
-      },
-      {
-        "protocol": "dns",
-        "action": "hijack-dns"
-      }
-    ],
-    "auto_detect_interface": true,
-    "final": "direct"
-  }
-}
-`
-
 // LogEntry 表示单条结构化日志记录。
 type LogEntry struct {
 	Seq       uint64 `json:"seq"`
@@ -299,23 +232,27 @@ func (l *LogStore) Close() {
 
 // StatusSnapshot 描述守护进程与内核当前状态。
 type StatusSnapshot struct {
-	DaemonOK               bool     `json:"daemon_ok"`
-	Running                bool     `json:"running"`
-	PID                    int      `json:"pid"`
-	UptimeSec              int64    `json:"uptime_sec"`
-	ActiveTunName          string   `json:"active_tun_name"`
-	ExternalVPNInterfaces  []string `json:"external_vpn_interfaces"`
-	Mode                   string   `json:"mode"`
-	SelectedNodeID         string   `json:"selected_node_id"`
-	SelectedNodeName       string   `json:"selected_node_name"`
-	SelectedNodeType       string   `json:"selected_node_type"`
-	LastError              string   `json:"last_error"`
-	ConfigPath             string   `json:"config_path"`
-	LogPath                string   `json:"log_path"`
-	LastNetworkResetAt     string   `json:"last_network_reset_at"`
-	LastNetworkResetKind   string   `json:"last_network_reset_kind"`
-	LastNetworkResetReason string   `json:"last_network_reset_reason"`
-	LastNetworkResetError  string   `json:"last_network_reset_error"`
+	DaemonOK                bool     `json:"daemon_ok"`
+	Running                 bool     `json:"running"`
+	PID                     int      `json:"pid"`
+	UptimeSec               int64    `json:"uptime_sec"`
+	ActiveTunName           string   `json:"active_tun_name"`
+	MixedEnabled            bool     `json:"mixed_enabled"`
+	MixedListen             string   `json:"mixed_listen"`
+	MixedPort               int      `json:"mixed_port"`
+	SettingsRestartRequired bool     `json:"settings_restart_required"`
+	ExternalVPNInterfaces   []string `json:"external_vpn_interfaces"`
+	Mode                    string   `json:"mode"`
+	SelectedNodeID          string   `json:"selected_node_id"`
+	SelectedNodeName        string   `json:"selected_node_name"`
+	SelectedNodeType        string   `json:"selected_node_type"`
+	LastError               string   `json:"last_error"`
+	ConfigPath              string   `json:"config_path"`
+	LogPath                 string   `json:"log_path"`
+	LastNetworkResetAt      string   `json:"last_network_reset_at"`
+	LastNetworkResetKind    string   `json:"last_network_reset_kind"`
+	LastNetworkResetReason  string   `json:"last_network_reset_reason"`
+	LastNetworkResetError   string   `json:"last_network_reset_error"`
 }
 
 // Service 管理 sing-box 内核生命周期、节点/订阅状态、路由规则与配置持久化。
@@ -326,6 +263,7 @@ type Service struct {
 	logPath    string
 	logs       *LogStore
 	profiles   *ProfileStore
+	settings   *settingsStore
 	pingJobs   *pingJobManager
 	ruleMgr    *RuleResourceManager
 	dnsMgr     *SystemDNSManager
@@ -338,6 +276,11 @@ type Service struct {
 	startedAt     time.Time
 	activeTunName string
 	lastError     string
+
+	activeSettings    Settings
+	activeSettingsSet bool
+	activeMixed       mixedInboundInfo
+	activeMixedSet    bool
 
 	lastNetworkResetAt     string
 	lastNetworkResetKind   string
@@ -365,6 +308,11 @@ func NewService(dataDir, logDir string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	settings, err := loadSettingsStore(dataDir, logs)
+	if err != nil {
+		logs.Close()
+		return nil, err
+	}
 	profiles, err := NewProfileStore(dataDir)
 	if err != nil {
 		logs.Close()
@@ -386,6 +334,7 @@ func NewService(dataDir, logDir string) (*Service, error) {
 		logPath:    logPath,
 		logs:       logs,
 		profiles:   profiles,
+		settings:   settings,
 		ruleMgr:    ruleMgr,
 		dnsMgr:     dnsMgr,
 		traffic:    NewTrafficStats(dataDir),
@@ -394,6 +343,7 @@ func NewService(dataDir, logDir string) (*Service, error) {
 	svc.pingJobs = newPingJobManager(func(results map[string]LatencyResult) {
 		profiles.UpdateLatencies(results)
 	})
+	svc.pingJobs.SetConcurrency(settings.Snapshot().PingConcurrency)
 	if _, err := svc.EnsureConfig(); err != nil {
 		logs.AppendSystem("warn", "init default config warning: "+err.Error())
 	}
@@ -439,10 +389,14 @@ func (s *Service) EnsureConfig() ([]byte, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	if err := os.WriteFile(s.configPath, []byte(DefaultConfigJSON), 0o644); err != nil {
+	raw, err := buildDirectConfigJSON(s.settingsSnapshot())
+	if err != nil {
 		return nil, err
 	}
-	return []byte(DefaultConfigJSON), nil
+	if err := os.WriteFile(s.configPath, raw, 0o644); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 // RuleManager 返回路由规则资源管理器实例。
@@ -450,8 +404,19 @@ func (s *Service) RuleManager() *RuleResourceManager {
 	return s.ruleMgr
 }
 
+func (s *Service) settingsSnapshot() Settings {
+	if s.settings == nil {
+		return DefaultSettings()
+	}
+	return s.settings.Snapshot()
+}
+
 func (s *Service) buildConfigForMode(mode string, node *Node) ([]byte, error) {
-	return BuildConfigJSONWithRules(mode, node, s.profiles.GetRoutingRules(), s.ruleMgr)
+	return s.buildConfigForModeWithSettings(mode, node, s.settingsSnapshot())
+}
+
+func (s *Service) buildConfigForModeWithSettings(mode string, node *Node, settings Settings) ([]byte, error) {
+	return BuildConfigJSONWithSettings(mode, node, s.profiles.GetRoutingRules(), s.ruleMgr, settings)
 }
 
 func (s *Service) restartCoreIfRunning() (StatusSnapshot, error) {
@@ -467,7 +432,7 @@ func (s *Service) restartCoreIfRunning() (StatusSnapshot, error) {
 // ReadConfig 返回当前 config.json 内容（非 custom 模式优先同步最新节点生成的配置）。
 func (s *Service) ReadConfig() (string, error) {
 	mode, node := s.profiles.SelectedNode()
-	if mode != ModeCustom && (mode == ModeDirect || node != nil) {
+	if mode != ModeCustom && (mode == ModeDirect || node != nil) && !s.IsRunning() {
 		if raw, err := s.buildConfigForMode(mode, node); err == nil {
 			s.mu.Lock()
 			_ = os.WriteFile(s.configPath, raw, 0o644)
@@ -488,7 +453,7 @@ func (s *Service) SaveConfig(raw string) (string, error) {
 }
 
 func (s *Service) saveConfigInternal(raw string, markCustom bool) (string, error) {
-	formatted, _, err := s.parseAndFormatConfig([]byte(raw))
+	formatted, options, err := s.parseAndFormatConfig([]byte(raw))
 	if err != nil {
 		return "", err
 	}
@@ -502,6 +467,10 @@ func (s *Service) saveConfigInternal(raw string, markCustom bool) (string, error
 
 	if markCustom {
 		_, _ = s.profiles.SetSelection(ModeCustom, "")
+		s.mu.Lock()
+		s.activeMixed = extractMixedInboundInfo(options)
+		s.activeMixedSet = true
+		s.mu.Unlock()
 	}
 	s.logs.AppendSystem("info", "configuration saved")
 	return string(formatted), nil
@@ -509,7 +478,11 @@ func (s *Service) saveConfigInternal(raw string, markCustom bool) (string, error
 
 // ResetConfig 将配置文件恢复为默认 utun 骨架配置（直连模式）。
 func (s *Service) ResetConfig() (string, error) {
-	saved, err := s.saveConfigInternal(DefaultConfigJSON, false)
+	raw, err := buildDirectConfigJSON(s.settingsSnapshot())
+	if err != nil {
+		return "", err
+	}
+	saved, err := s.saveConfigInternal(string(raw), false)
 	if err != nil {
 		return "", err
 	}
@@ -521,8 +494,9 @@ func (s *Service) ResetConfig() (string, error) {
 func (s *Service) ValidateNodes(nodes []Node) ([]Node, error) {
 	valid := make([]Node, 0, len(nodes))
 	var firstErr error
+	settings := s.settingsSnapshot()
 	for _, n := range nodes {
-		cfg, err := BuildConfigJSON(ModeRule, &n)
+		cfg, err := s.buildConfigForModeWithSettings(ModeRule, &n, settings)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -602,7 +576,7 @@ func (s *Service) SaveRoutingRules(ctx context.Context, rules []RoutingRule, res
 			}
 			normalized = append(normalized, nr)
 		}
-		if ensureErr := s.ruleMgr.EnsureMissingForRules(ctx, normalized, s.IsRunning()); ensureErr != nil {
+		if ensureErr := s.ruleMgr.EnsureMissingForRules(ctx, normalized, s.localProxyURLForFetch()); ensureErr != nil {
 			return s.profiles.Snapshot(), s.ruleMgr.Status(s.profiles.GetRoutingRules()), s.Status(), ensureErr
 		}
 		state, err = s.profiles.SetRoutingRules(normalized)
@@ -636,7 +610,7 @@ func (s *Service) SaveRoutingRules(ctx context.Context, rules []RoutingRule, res
 // UpdateRoutingResources 从 Loyalsoldier 更新 geosite / geoip 资源并编译 .srs，若在规则模式下运行中则自动重加载。
 func (s *Service) UpdateRoutingResources(ctx context.Context) (RoutingResourceStatus, StatusSnapshot, error) {
 	rules := s.profiles.GetRoutingRules()
-	res, err := s.ruleMgr.UpdateFromRemote(ctx, rules, s.IsRunning())
+	res, err := s.ruleMgr.UpdateFromRemote(ctx, rules, s.localProxyURLForFetch())
 	if err != nil {
 		return res, s.Status(), err
 	}
@@ -687,6 +661,10 @@ func (s *Service) Status() StatusSnapshot {
 	lastResetKind := s.lastNetworkResetKind
 	lastResetReason := s.lastNetworkResetReason
 	lastResetError := s.lastNetworkResetError
+	activeSettings := s.activeSettings
+	activeSettingsSet := s.activeSettingsSet
+	activeMixed := s.activeMixed
+	activeMixedSet := s.activeMixedSet
 	s.mu.Unlock()
 
 	var uptime int64
@@ -699,6 +677,25 @@ func (s *Service) Status() StatusSnapshot {
 	}
 
 	mode, node := s.profiles.SelectedNode()
+	currentSettings := s.settingsSnapshot()
+	mixed := settingsMixedInfo(currentSettings)
+	restartRequired := false
+	if running {
+		if mode == ModeCustom {
+			if activeMixedSet {
+				mixed = activeMixed
+			} else {
+				mixed = s.customMixedInboundInfo()
+			}
+		} else if activeSettingsSet {
+			mixed = settingsMixedInfo(activeSettings)
+			restartRequired = configSettingsDiffer(activeSettings, currentSettings)
+		} else if activeMixedSet {
+			mixed = activeMixed
+		}
+	} else if mode == ModeCustom {
+		mixed = s.customMixedInboundInfo()
+	}
 	var nodeID, nodeName, nodeType string
 	if node != nil {
 		nodeID = node.ID
@@ -707,23 +704,27 @@ func (s *Service) Status() StatusSnapshot {
 	}
 
 	return StatusSnapshot{
-		DaemonOK:               true,
-		Running:                running,
-		PID:                    os.Getpid(),
-		UptimeSec:              uptime,
-		ActiveTunName:          ownTun,
-		ExternalVPNInterfaces:  extVPN,
-		Mode:                   mode,
-		SelectedNodeID:         nodeID,
-		SelectedNodeName:       nodeName,
-		SelectedNodeType:       nodeType,
-		LastError:              lastErr,
-		ConfigPath:             s.configPath,
-		LogPath:                s.logPath,
-		LastNetworkResetAt:     lastResetAt,
-		LastNetworkResetKind:   lastResetKind,
-		LastNetworkResetReason: lastResetReason,
-		LastNetworkResetError:  lastResetError,
+		DaemonOK:                true,
+		Running:                 running,
+		PID:                     os.Getpid(),
+		UptimeSec:               uptime,
+		ActiveTunName:           ownTun,
+		MixedEnabled:            mixed.Enabled,
+		MixedListen:             mixed.Listen,
+		MixedPort:               mixed.Port,
+		SettingsRestartRequired: restartRequired,
+		ExternalVPNInterfaces:   extVPN,
+		Mode:                    mode,
+		SelectedNodeID:          nodeID,
+		SelectedNodeName:        nodeName,
+		SelectedNodeType:        nodeType,
+		LastError:               lastErr,
+		ConfigPath:              s.configPath,
+		LogPath:                 s.logPath,
+		LastNetworkResetAt:      lastResetAt,
+		LastNetworkResetKind:    lastResetKind,
+		LastNetworkResetReason:  lastResetReason,
+		LastNetworkResetError:   lastResetError,
 	}
 }
 
@@ -799,6 +800,7 @@ func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, erro
 	var raw []byte
 	var err error
 	var trafficNodeID, trafficNodeName string
+	settings := s.settingsSnapshot()
 
 	if strings.TrimSpace(optionalConfig) != "" {
 		saved, saveErr := s.saveConfigInternal(optionalConfig, true)
@@ -819,7 +821,7 @@ func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, erro
 					s.logs.AppendSystem("warn", "部分 Loyalsoldier 路由资源尚未下载 ("+strings.Join(res.MissingSets, ", ")+")，当前将降级兜底直连；请前往“规则”页更新路由资源")
 				}
 			}
-			generated, genErr := s.buildConfigForMode(mode, node)
+			generated, genErr := s.buildConfigForModeWithSettings(mode, node, settings)
 			if genErr != nil {
 				s.setLastError(genErr.Error())
 				return s.Status(), genErr
@@ -913,6 +915,10 @@ func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, erro
 	s.startedAt = time.Now()
 	s.activeTunName = ownTun
 	s.lastError = ""
+	s.activeSettings = settings
+	s.activeSettingsSet = true
+	s.activeMixed = extractMixedInboundInfo(options)
+	s.activeMixedSet = true
 	s.mu.Unlock()
 
 	if hasTunInbound {
@@ -954,6 +960,10 @@ func (s *Service) Stop() error {
 	s.running = false
 	s.startedAt = time.Time{}
 	s.activeTunName = ""
+	s.activeSettings = Settings{}
+	s.activeSettingsSet = false
+	s.activeMixed = mixedInboundInfo{}
+	s.activeMixedSet = false
 	s.mu.Unlock()
 
 	s.dnsMgr.Restore()
