@@ -32,6 +32,30 @@ static NSString *SBConnFormatSpeed(int64_t bytesPerSecond) {
 	return [SBConnFormatBytes(bytesPerSecond) stringByAppendingString:@"/s"];
 }
 
+static NSString *SBConnResetKindText(NSString *kind) {
+	if ([kind isEqualToString:@"auto"]) {
+		return @"自动";
+	}
+	if ([kind isEqualToString:@"manual"]) {
+		return @"手动";
+	}
+	return kind;
+}
+
+static NSString *SBConnResetReasonText(NSString *reason) {
+	NSDictionary<NSString *, NSString *> *map = @{
+		@"primary_interface_changed": @"主网络接口变化",
+		@"primary_service_changed": @"主网络服务变化",
+		@"route_changed": @"默认路由变化",
+		@"address_changed": @"接口地址变化",
+		@"network_changed": @"网络变化",
+		@"network_restored": @"网络恢复",
+		@"manual": @"手动重置",
+	};
+	NSString *mapped = map[reason];
+	return mapped.length > 0 ? mapped : reason;
+}
+
 static NSString *SBConnFormatDuration(int64_t milliseconds) {
 	if (milliseconds < 0) {
 		milliseconds = 0;
@@ -204,6 +228,10 @@ static NSString *SBConnFormatDuration(int64_t milliseconds) {
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, strong) UILabel *emptyLabel;
 @property (nonatomic, strong) UIBarButtonItem *disconnectAllItem;
+@property (nonatomic, strong) UIButton *resetNetworkButton;
+@property (nonatomic, strong) UILabel *lastResetLabel;
+@property (nonatomic, strong, nullable) NSURLSessionDataTask *resetNetworkTask;
+@property (nonatomic, assign) NSUInteger resetGeneration;
 @end
 
 @implementation SBConnectionsViewController
@@ -329,7 +357,25 @@ static NSString *SBConnFormatDuration(int64_t milliseconds) {
 	self.monitorErrorLabel.numberOfLines = 0;
 	self.monitorErrorLabel.hidden = YES;
 
-	UIStackView *cardStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.statusLabel, proxyRow, directRow, self.monitorErrorLabel]];
+	self.resetNetworkButton = [UIButton buttonWithType:UIButtonTypeSystem];
+	self.resetNetworkButton.translatesAutoresizingMaskIntoConstraints = NO;
+	self.resetNetworkButton.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+	self.resetNetworkButton.layer.cornerRadius = 8.0;
+	self.resetNetworkButton.layer.masksToBounds = YES;
+	self.resetNetworkButton.backgroundColor = [UIColor secondarySystemFillColor];
+	[self.resetNetworkButton setTitle:@"重置网络" forState:UIControlStateNormal];
+	[self.resetNetworkButton setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+	[self.resetNetworkButton setTitleColor:[UIColor tertiaryLabelColor] forState:UIControlStateDisabled];
+	[self.resetNetworkButton addTarget:self action:@selector(resetNetworkTapped) forControlEvents:UIControlEventTouchUpInside];
+	[self.resetNetworkButton.heightAnchor constraintEqualToConstant:34.0].active = YES;
+
+	self.lastResetLabel = [[UILabel alloc] init];
+	self.lastResetLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+	self.lastResetLabel.textColor = [UIColor tertiaryLabelColor];
+	self.lastResetLabel.numberOfLines = 0;
+	self.lastResetLabel.text = @"尚未重置网络";
+
+	UIStackView *cardStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.statusLabel, proxyRow, directRow, self.resetNetworkButton, self.lastResetLabel, self.monitorErrorLabel]];
 	cardStack.translatesAutoresizingMaskIntoConstraints = NO;
 	cardStack.axis = UILayoutConstraintAxisVertical;
 	cardStack.alignment = UIStackViewAlignmentFill;
@@ -447,6 +493,11 @@ static NSString *SBConnFormatDuration(int64_t milliseconds) {
 	}
 	[self.disconnectTasks removeAllObjects];
 	[self.disconnectingIDs removeAllObjects];
+
+	self.resetGeneration += 1;
+	[self.resetNetworkTask cancel];
+	self.resetNetworkTask = nil;
+	[self updateResetNetworkButton];
 }
 
 - (void)scheduleNextPoll {
@@ -613,6 +664,8 @@ static NSString *SBConnFormatDuration(int64_t milliseconds) {
 		[self showTrafficPlaceholder];
 		self.monitorErrorLabel.text = nil;
 		self.monitorErrorLabel.hidden = YES;
+		[self updateResetInfoAt:@"" kind:@"" reason:@"" error:@""];
+		[self updateResetNetworkButton];
 		[self updateDisconnectAllButton];
 		return;
 	}
@@ -646,7 +699,104 @@ static NSString *SBConnFormatDuration(int64_t milliseconds) {
 	}
 	self.monitorErrorLabel.text = monitorError.length > 0 ? monitorError : nil;
 	self.monitorErrorLabel.hidden = monitorError.length == 0;
+	[self updateResetInfoAt:snapshot.lastNetworkResetAt
+	                   kind:snapshot.lastNetworkResetKind
+	                 reason:snapshot.lastNetworkResetReason
+	                  error:snapshot.lastNetworkResetError];
+	[self updateResetNetworkButton];
 	[self updateDisconnectAllButton];
+}
+
+#pragma mark - 重置网络
+
+- (void)updateResetInfoAt:(NSString *)at kind:(NSString *)kind reason:(NSString *)reason error:(NSString *)error {
+	if (at.length == 0) {
+		self.lastResetLabel.text = @"尚未重置网络";
+		return;
+	}
+	NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:[NSString stringWithFormat:@"上次重置: %@", at]];
+	if (kind.length > 0) {
+		[parts addObject:SBConnResetKindText(kind)];
+	}
+	if (reason.length > 0) {
+		[parts addObject:SBConnResetReasonText(reason)];
+	}
+	if (error.length > 0) {
+		[parts addObject:[NSString stringWithFormat:@"失败: %@", error]];
+	}
+	self.lastResetLabel.text = [parts componentsJoinedByString:@" · "];
+}
+
+- (void)updateResetNetworkButton {
+	if (self.resetNetworkButton == nil) {
+		return;
+	}
+	BOOL busy = self.resetNetworkTask != nil;
+	self.resetNetworkButton.enabled = !busy;
+	[self.resetNetworkButton setTitle:(busy ? @"重置中…" : @"重置网络") forState:UIControlStateNormal];
+}
+
+- (void)resetNetworkTapped {
+	if (!self.isPageVisible || self.resetNetworkTask != nil) {
+		return;
+	}
+	NSUInteger generation = self.resetGeneration;
+	__weak typeof(self) weakSelf = self;
+	self.resetNetworkTask = [[SBDaemonClient sharedClient] resetNetworkWithCompletion:^(SBStatusModel * _Nullable status, NSError * _Nullable error) {
+		__strong typeof(weakSelf) strongSelf = weakSelf;
+		if (!strongSelf || generation != strongSelf.resetGeneration) {
+			return;
+		}
+		strongSelf.resetNetworkTask = nil;
+		[strongSelf updateResetNetworkButton];
+		if (!strongSelf.isPageVisible) {
+			return;
+		}
+		if (error) {
+			if (error.code != NSURLErrorCancelled) {
+				[strongSelf showAlertTitle:@"无法重置网络" message:error.localizedDescription ?: @"请稍后重试"];
+			}
+			return;
+		}
+		if (status) {
+			[strongSelf updateResetInfoAt:status.lastNetworkResetAt
+			                         kind:status.lastNetworkResetKind
+			                       reason:status.lastNetworkResetReason
+			                        error:status.lastNetworkResetError];
+		}
+		[strongSelf showAlertTitle:@"已重置网络" message:@"已清理滞留连接并刷新 DNS 缓存，核心保持运行。"];
+		[strongSelf refreshAfterDisconnect];
+	}];
+	[self updateResetNetworkButton];
+}
+
+- (void)showAlertTitle:(NSString *)title message:(NSString *)message {
+	if (!self.isPageVisible) {
+		return;
+	}
+	NSString *text = message.length > 0 ? message : @"请稍后重试";
+	void (^present)(void) = ^{
+		if (!self.isPageVisible || self.presentedViewController != nil) {
+			return;
+		}
+		UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+		                                                               message:text
+		                                                        preferredStyle:UIAlertControllerStyleAlert];
+		[alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+		[self presentViewController:alert animated:YES completion:nil];
+	};
+	if (self.presentedViewController != nil) {
+		__weak typeof(self) weakSelf = self;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+			__strong typeof(weakSelf) strongSelf = weakSelf;
+			if (!strongSelf) {
+				return;
+			}
+			present();
+		});
+	} else {
+		present();
+	}
 }
 
 - (void)showTrafficPlaceholder {

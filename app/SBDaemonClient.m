@@ -121,6 +121,10 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 	model.lastError = [dict[@"last_error"] isKindOfClass:[NSString class]] ? dict[@"last_error"] : @"";
 	model.configPath = [dict[@"config_path"] isKindOfClass:[NSString class]] ? dict[@"config_path"] : @"";
 	model.logPath = [dict[@"log_path"] isKindOfClass:[NSString class]] ? dict[@"log_path"] : @"";
+	model.lastNetworkResetAt = [dict[@"last_network_reset_at"] isKindOfClass:[NSString class]] ? dict[@"last_network_reset_at"] : @"";
+	model.lastNetworkResetKind = [dict[@"last_network_reset_kind"] isKindOfClass:[NSString class]] ? dict[@"last_network_reset_kind"] : @"";
+	model.lastNetworkResetReason = [dict[@"last_network_reset_reason"] isKindOfClass:[NSString class]] ? dict[@"last_network_reset_reason"] : @"";
+	model.lastNetworkResetError = [dict[@"last_network_reset_error"] isKindOfClass:[NSString class]] ? dict[@"last_network_reset_error"] : @"";
 	return model;
 }
 
@@ -200,6 +204,18 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 - (void)stopServiceWithCompletion:(void (^)(SBStatusModel * _Nullable, NSError * _Nullable))completion {
 	[self requestPath:@"/api/stop" method:@"POST" jsonBody:@{} timeout:15.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
 		SBStatusModel *status = json ? [self statusFromDict:json] : nil;
+		completion(status, error);
+	}];
+}
+
+- (NSURLSessionDataTask * _Nullable)resetNetworkWithCompletion:(void (^)(SBStatusModel * _Nullable, NSError * _Nullable))completion {
+	return [self requestPath:@"/api/network/reset" method:@"POST" jsonBody:@{} timeout:10.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		SBStatusModel *status = nil;
+		if ([json[@"status"] isKindOfClass:[NSDictionary class]]) {
+			status = [self statusFromDict:json[@"status"]];
+		} else if ([json isKindOfClass:[NSDictionary class]] && json[@"daemon_ok"] != nil) {
+			status = [self statusFromDict:json];
+		}
 		completion(status, error);
 	}];
 }
@@ -488,7 +504,9 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 	[self requestPath:@"/api/subscriptions/save" method:@"POST" jsonBody:body timeout:25.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
 		SBSubscriptionModel *sub = [json[@"subscription"] isKindOfClass:[NSDictionary class]] ? [SBSubscriptionModel fromDictionary:json[@"subscription"]] : nil;
 		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
-		NSString *warn = [json[@"fetch_warning"] isKindOfClass:[NSString class]] && ((NSString *)json[@"fetch_warning"]).length > 0 ? json[@"fetch_warning"] : nil;
+		NSString *fetchWarn = [json[@"fetch_warning"] isKindOfClass:[NSString class]] && ((NSString *)json[@"fetch_warning"]).length > 0 ? json[@"fetch_warning"] : nil;
+		NSString *successWarn = [json[@"warning"] isKindOfClass:[NSString class]] && ((NSString *)json[@"warning"]).length > 0 ? json[@"warning"] : nil;
+		NSString *warn = fetchWarn.length > 0 ? fetchWarn : successWarn;
 		completion(sub, state, warn, error);
 	}];
 }
@@ -500,6 +518,22 @@ NSString * const SBDaemonErrorFieldKey = @"SingBoxJBField";
 		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
 		NSString *warn = [json[@"warning"] isKindOfClass:[NSString class]] && ((NSString *)json[@"warning"]).length > 0 ? json[@"warning"] : nil;
 		completion(state, warn, error);
+	}];
+}
+
+- (void)updateAllSubscriptionsWithCompletion:(void (^)(NSArray<SBSubscriptionUpdateResultModel *> * _Nullable, SBProfileStateModel * _Nullable, SBStatusModel * _Nullable, NSError * _Nullable))completion {
+	NSDictionary *body = @{@"id": @""};
+	[self requestPath:@"/api/subscriptions/update" method:@"POST" jsonBody:body timeout:75.0 completion:^(NSDictionary * _Nullable json, NSError * _Nullable error) {
+		NSMutableArray<SBSubscriptionUpdateResultModel *> *results = [NSMutableArray array];
+		NSArray *rawResults = [json[@"results"] isKindOfClass:[NSArray class]] ? json[@"results"] : @[];
+		for (id item in rawResults) {
+			if ([item isKindOfClass:[NSDictionary class]]) {
+				[results addObject:[SBSubscriptionUpdateResultModel fromDictionary:item]];
+			}
+		}
+		SBProfileStateModel *state = [json[@"state"] isKindOfClass:[NSDictionary class]] ? [SBProfileStateModel fromDictionary:json[@"state"]] : nil;
+		SBStatusModel *status = [json[@"status"] isKindOfClass:[NSDictionary class]] ? [self statusFromDict:json[@"status"]] : nil;
+		completion(results, state, status, error);
 	}];
 }
 

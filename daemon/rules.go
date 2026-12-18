@@ -83,17 +83,17 @@ type CompiledRuleSetInfo struct {
 
 // RoutingResourceStatus 描述 Loyalsoldier 本地路由资源与编译后规则集状态。
 type RoutingResourceStatus struct {
-	Source         string                `json:"source"`
-	Ready          bool                  `json:"ready"`
-	UpdatedAt      string                `json:"updated_at"`
-	GeositeCached  bool                  `json:"geosite_cached"`
-	GeositeBytes   int64                 `json:"geosite_bytes"`
-	GeoIPCached    bool                  `json:"geoip_cached"`
-	GeoIPBytes     int64                 `json:"geoip_bytes"`
-	TotalSRSBytes  int64                 `json:"total_srs_bytes"`
-	CompiledSets   []CompiledRuleSetInfo `json:"compiled_sets"`
-	MissingSets    []string              `json:"missing_sets"`
-	LastError      string                `json:"last_error,omitempty"`
+	Source        string                `json:"source"`
+	Ready         bool                  `json:"ready"`
+	UpdatedAt     string                `json:"updated_at"`
+	GeositeCached bool                  `json:"geosite_cached"`
+	GeositeBytes  int64                 `json:"geosite_bytes"`
+	GeoIPCached   bool                  `json:"geoip_cached"`
+	GeoIPBytes    int64                 `json:"geoip_bytes"`
+	TotalSRSBytes int64                 `json:"total_srs_bytes"`
+	CompiledSets  []CompiledRuleSetInfo `json:"compiled_sets"`
+	MissingSets   []string              `json:"missing_sets"`
+	LastError     string                `json:"last_error,omitempty"`
 }
 
 // RulePresetOption 描述 UI 中常用的 Loyalsoldier 分类快捷推荐项。
@@ -1173,7 +1173,7 @@ func fetchBytesWithTransport(ctx context.Context, targetURL string, transport *h
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "SingBoxJB/0.3.7")
+	req.Header.Set("User-Agent", "SingBoxJB/0.3.8")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -1207,7 +1207,7 @@ func downloadToFileWithTransport(ctx context.Context, targetURL, destPath string
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "SingBoxJB/0.3.7")
+	req.Header.Set("User-Agent", "SingBoxJB/0.3.8")
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

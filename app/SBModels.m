@@ -102,6 +102,10 @@ static NSString *SBStr(id obj) {
 		? [SBTrafficModel fromDictionary:dict[@"traffic"]]
 		: [SBTrafficModel fromDictionary:@{}];
 	m.connectionsError = SBStr(dict[@"connections_error"]);
+	m.lastNetworkResetAt = SBStr(dict[@"last_network_reset_at"]);
+	m.lastNetworkResetKind = SBStr(dict[@"last_network_reset_kind"]);
+	m.lastNetworkResetReason = SBStr(dict[@"last_network_reset_reason"]);
+	m.lastNetworkResetError = SBStr(dict[@"last_network_reset_error"]);
 
 	NSArray *rawConnections = [dict[@"connections"] isKindOfClass:[NSArray class]] ? dict[@"connections"] : @[];
 	NSMutableArray<SBConnectionModel *> *connections = [NSMutableArray arrayWithCapacity:rawConnections.count];
@@ -119,6 +123,34 @@ static NSString *SBStr(id obj) {
 @implementation SBLogEntryModel
 @end
 
+@implementation SBSubscriptionUserInfoModel
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+	SBSubscriptionUserInfoModel *m = [[SBSubscriptionUserInfoModel alloc] init];
+	int64_t upload = [dict[@"upload"] longLongValue];
+	int64_t download = [dict[@"download"] longLongValue];
+	int64_t total = [dict[@"total"] longLongValue];
+	int64_t expire = [dict[@"expire"] longLongValue];
+	m.upload = upload > 0 ? upload : 0;
+	m.download = download > 0 ? download : 0;
+	m.total = total > 0 ? total : 0;
+	m.expire = expire > 0 ? expire : 0;
+	return m;
+}
+
+- (int64_t)usedBytes {
+	if (self.upload > INT64_MAX - self.download) {
+		return INT64_MAX;
+	}
+	return self.upload + self.download;
+}
+
+- (BOOL)hasTrafficInfo {
+	return self.usedBytes > 0 || self.total > 0;
+}
+
+@end
+
 @implementation SBSubscriptionModel
 
 + (instancetype)fromDictionary:(NSDictionary *)dict {
@@ -129,6 +161,25 @@ static NSString *SBStr(id obj) {
 	m.updatedAt = SBStr(dict[@"updated_at"]);
 	m.nodeCount = [dict[@"node_count"] integerValue];
 	m.lastError = SBStr(dict[@"last_error"]);
+	m.userInfo = [dict[@"userinfo"] isKindOfClass:[NSDictionary class]]
+		? [SBSubscriptionUserInfoModel fromDictionary:dict[@"userinfo"]]
+		: nil;
+	return m;
+}
+
+@end
+
+@implementation SBSubscriptionUpdateResultModel
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+	SBSubscriptionUpdateResultModel *m = [[SBSubscriptionUpdateResultModel alloc] init];
+	m.subID = SBStr(dict[@"id"]);
+	m.name = SBStr(dict[@"name"]);
+	m.ok = [dict[@"ok"] boolValue];
+	m.nodeCount = [dict[@"node_count"] integerValue];
+	m.selectionChanged = [dict[@"selection_changed"] boolValue];
+	m.warning = SBStr(dict[@"warning"]);
+	m.errorMessage = SBStr(dict[@"error"]);
 	return m;
 }
 

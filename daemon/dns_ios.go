@@ -281,10 +281,10 @@ type SystemDNSManager struct {
 	backupPath string
 	logs       *LogStore
 
-	activeDNS  string
-	backups    map[string]dnsBackupEntry
-	watchStop  chan struct{}
-	watchDone  chan struct{}
+	activeDNS string
+	backups   map[string]dnsBackupEntry
+	watchStop chan struct{}
+	watchDone chan struct{}
 }
 
 // NewSystemDNSManager 初始化系统 DNS 管理器。
@@ -391,25 +391,39 @@ func (m *SystemDNSManager) watchLoop(dnsServerIP string, stopCh <-chan struct{},
 		case <-stopCh:
 			return
 		case <-ticker.C:
-			m.ensureAppliedIfNeeded(dnsServerIP)
+			if err := m.ensureAppliedIfNeeded(dnsServerIP); err != nil && m.logs != nil {
+				m.logs.AppendSystem("warn", "refresh system DNS takeover failed: "+err.Error())
+			}
 		}
 	}
 }
 
-func (m *SystemDNSManager) ensureAppliedIfNeeded(dnsServerIP string) {
+// EnsureApplied 立即核对并重新接管当前主网络服务的系统 DNS（线程安全，供切网自愈调用）。
+func (m *SystemDNSManager) EnsureApplied() error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	activeDNS := m.activeDNS
+	m.mu.Unlock()
+	if activeDNS == "" {
+		return nil
+	}
+	return m.ensureAppliedIfNeeded(activeDNS)
+}
+
+func (m *SystemDNSManager) ensureAppliedIfNeeded(dnsServerIP string) error {
 	globalServers := readGlobalDNSServers()
 	if len(globalServers) == 1 && globalServers[0] == dnsServerIP {
-		return
+		return nil
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.activeDNS != dnsServerIP {
-		return
+		return nil
 	}
-	if err := m.applyCurrentServicesLocked(dnsServerIP); err != nil && m.logs != nil {
-		m.logs.AppendSystem("warn", "refresh system DNS takeover failed: "+err.Error())
-	}
+	return m.applyCurrentServicesLocked(dnsServerIP)
 }
 
 func (m *SystemDNSManager) applyCurrentServicesLocked(dnsServerIP string) error {

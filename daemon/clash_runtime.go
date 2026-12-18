@@ -229,13 +229,17 @@ type ConnectionInfo struct {
 
 // ConnectionsSnapshot 是 GET /api/connections 的返回结构，流量数据复用 /api/traffic 的格式。
 type ConnectionsSnapshot struct {
-	Running          bool             `json:"running"`
-	ActiveNodeID     string           `json:"active_node_id,omitempty"`
-	ActiveNodeName   string           `json:"active_node_name,omitempty"`
-	ActiveNodeType   string           `json:"active_node_type,omitempty"`
-	Traffic          TrafficSnapshot  `json:"traffic"`
-	ConnectionsError string           `json:"connections_error"`
-	Connections      []ConnectionInfo `json:"connections"`
+	Running                bool             `json:"running"`
+	ActiveNodeID           string           `json:"active_node_id,omitempty"`
+	ActiveNodeName         string           `json:"active_node_name,omitempty"`
+	ActiveNodeType         string           `json:"active_node_type,omitempty"`
+	Traffic                TrafficSnapshot  `json:"traffic"`
+	ConnectionsError       string           `json:"connections_error"`
+	Connections            []ConnectionInfo `json:"connections"`
+	LastNetworkResetAt     string           `json:"last_network_reset_at"`
+	LastNetworkResetKind   string           `json:"last_network_reset_kind"`
+	LastNetworkResetReason string           `json:"last_network_reset_reason"`
+	LastNetworkResetError  string           `json:"last_network_reset_error"`
 }
 
 func mapClashChain(tags []string, activeNodeName string) []string {
@@ -351,13 +355,21 @@ func (s *Service) ConnectionsSnapshot() ConnectionsSnapshot {
 	s.mu.Lock()
 	running := s.running
 	rt := s.clash
+	lastResetAt := s.lastNetworkResetAt
+	lastResetKind := s.lastNetworkResetKind
+	lastResetReason := s.lastNetworkResetReason
+	lastResetError := s.lastNetworkResetError
 	s.mu.Unlock()
 
 	mode, node := s.profiles.SelectedNode()
 	snapshot := ConnectionsSnapshot{
-		Running:     running,
-		Traffic:     s.traffic.Snapshot(),
-		Connections: make([]ConnectionInfo, 0),
+		Running:                running,
+		Traffic:                s.traffic.Snapshot(),
+		Connections:            make([]ConnectionInfo, 0),
+		LastNetworkResetAt:     lastResetAt,
+		LastNetworkResetKind:   lastResetKind,
+		LastNetworkResetReason: lastResetReason,
+		LastNetworkResetError:  lastResetError,
 	}
 	if (mode == ModeRule || mode == ModeGlobal) && node != nil {
 		snapshot.ActiveNodeID = node.ID

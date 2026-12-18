@@ -2,6 +2,38 @@
 
 本文件依据清洗后的 Git 历史、提交信息以及各版本实际变更整理，按版本从新到旧排列。历史提交哈希为清洗后的哈希；每个版本的 annotated tag 指向对应提交。
 
+## v0.3.8 (2026-12-18)
+
+### 新增
+
+- **切网自愈**：核心运行期间通过 `SCDynamicStore` 监听主网络服务、主接口、默认路由与主接口地址变化，采用 2 秒轮询、2 秒稳定防抖与 10 秒冷却；有效切网或路由变化时调用 `sing-box` 内核 `ResetNetwork`（3 秒超时）清理滞留连接、通知出站/入站接口更新并重置 DNS/HTTP 客户端，随后重新确保系统 DNS 接管与系统 DNS 缓存刷新。不会重启 `sing-box` 进程，不改写配置文件；停止态不监听也不触发，严禁自动拉起核心。新增平台监听文件 `network_ios.go` / `network_other.go` 与状态机 `network_selfheal.go`，过滤自身 `utun*` 隧道接口，写入 DNS 不参与变化签名，避免自触发循环。
+- **手动重置网络**：新增 `POST /api/network/reset`；核心运行中立即执行一次网络重置并返回最新状态，停止态返回 HTTP 409（`code: core_not_running`）且不启动核心、不写记录。最近一次自动/手动重置的时间、原因与错误仅记录在内存中（`last_network_reset_at/kind/reason/error`），随 `GET /api/status` 与 `GET /api/connections` 返回；App「连接」页新增「重置网络」按钮与上次重置信息展示。
+- **订阅流量与到期信息**：解析订阅响应头 `subscription-userinfo`（`upload`、`download`、`total`、`expire`），向后兼容地持久化到 `profiles.json` 的 `userinfo` 字段；订阅页显示已用/总流量与进度、到期时间（或已到期日期），字段缺失或缺失响应头时隐藏，不显示占位错误。更新成功且响应头缺失时清空旧信息，更新失败保留旧值，编辑订阅 URL 时立即清空。
+- **一键更新全部订阅**：`POST /api/subscriptions/update` 单次请求更新全部订阅，并发度 3、单订阅 12 秒超时（含本地代理回退）、整批 50 秒预算，单条失败不影响其他订阅；返回 HTTP 200 与逐条结果（`id`、`name`、`ok`、`node_count`、`selection_changed`、`warning`、`error`）及 `success_count`、`failed_count`。App 订阅页聚合展示成功/失败数量与逐条详情，下拉刷新与「全部更新」共用该链路；同订阅单飞合并请求，落库前校验订阅仍存在且 URL 未变。
+- **App 自动刷新订阅**：启动与回到前台时按 6 小时间隔静默检查更新（仅存上次尝试时间戳，不做 daemon 后台定时任务）；订阅页新增「自动刷新（每 6 小时）」开关，默认开启，状态存 `UserDefaults`；后台无界面提示，不打断当前操作。
+- **日志自动清理与轮转**：`singbox.log` 单文件上限 2 MB，超限轮转为 `singbox.log.1`，最多保留 1 份历史归档；LaunchDaemon 的 `daemon-stdout.log` / `daemon-stderr.log` 单文件上限 512 KB，采用 `copytruncate` 生成 `.old` 归档并截断活跃文件，绝不 unlink 已打开文件；归档超过 7 天删除；启动时与每 10 分钟检查一次。仅清理自身日志目录内的上述文件，绝不触碰 CrashReporter `.ips` 日志。
+- **构建权限防呆**：`scripts/build_deb.sh` 对 `entitlements/` 内容计算排序 SHA-256 并缓存到 `$BUILD_DIR/.entitlements.sha256`；首次无哈希或相对上次成功构建发生变化时清理 `$BUILD_DIR/.theos` 强制重签，未变化时保留缓存；哈希仅在整包打包与 `verify_ents.py` 校验全部通过后更新。
+- **仓库文档与许可**：重写 `README.md` 至 v0.3.8（补齐手动节点表单、批量测速、克隆分享、连接监控、切网自愈、订阅增强、日志清理与控制中心说明），修正安装包名示例为 `com.baoye.singboxjb_*.deb`；新增根目录 `LICENSE`（GPL-3.0-or-later 全文），并在 README 保留 `sing-box` 上游版权与名称/关联限制说明，不删除 vendored `sing-tun` 的 `LICENSE`。
+
+### 变更
+
+- 订阅更新中的选中节点保护：保留手动节点与其他订阅节点；选中节点不在本次更新的订阅中时保持不变；原选中节点仍存在则优先按名称匹配新 ID（同名多个再按协议/服务器/端口匹配）并保持当前模式；节点消失时按该订阅新节点首项、现有保留节点首项顺序回退并生成提示，无可用节点时清空选择。原先无选中节点时不再自动选中新节点，也不会把 `direct` 模式自动改为 `rule`。
+- 更新当前订阅时若核心正在运行，不自动重启核心，仅提示配置将在重启或手动切换节点后生效；停止态不启动核心。
+- 订阅抓取错误、解析/校验错误与持久化的 `LastError` 统一脱敏：隐藏 URL、查询参数与 `token`/`key`/`secret` 等敏感字段，不向日志打印订阅链接、响应头原文或凭据。
+- 订阅更新成功后即使响应头缺失也清空 `userinfo`；HTTP 成功后若解析或校验失败，仍按当前订阅保存本次响应头信息（若期间 URL 已改或订阅已删除则忽略）。
+- 版本声明升至 0.3.8：`control`、`Resources/Info.plist`、`cc/Resources/Info.plist`（`CFBundleVersion` 13 → 14）及 `daemon/rules.go` 两处 `SingBoxJB/0.3.8` User-Agent。
+
+### 修复
+
+- 修复订阅更新失败时错误文本可能包含完整订阅 URL（含 Token 查询参数）并进入日志与 `profiles.json` 的问题。
+- 修复并行/重复点击或自动刷新与手动更新同一订阅时的竞态覆盖问题：按订阅 ID 单飞并在落库前校验订阅存在与 URL 一致。
+- 修复订阅更新无选中节点时意外自动选中首节点并将 `direct` 模式改为 `rule` 的副作用。
+- 修复仅修改 `entitlements/` 时 Theos 使用旧缓存跳过 App 重签导致权限不生效的问题。
+
+### 主要涉及
+
+`daemon/log_cleanup.go`、`daemon/network_selfheal.go`、`daemon/network_ios.go`、`daemon/network_other.go`、`daemon/dns_ios.go`、`daemon/dns_other.go`、`daemon/subscription_update.go`、`daemon/latency.go`、`daemon/store.go`、`daemon/service.go`、`daemon/clash_runtime.go`、`daemon/api.go`、`daemon/rules.go`、`app/SBModels.{h,m}`、`app/SBDaemonClient.{h,m}`、`app/SBConnectionsViewController.m`、`app/SBSubscriptionsViewController.{h,m}`、`app/SBAppDelegate.m`、`app/SBQRScannerViewController.m`、`scripts/build_deb.sh`、`control`、`Resources/Info.plist`、`cc/Resources/Info.plist`、`README.md`、`LICENSE`。
+
 ## v0.3.7 (2026-12-15)
 
 ### 新增

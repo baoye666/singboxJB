@@ -118,11 +118,14 @@ type LogEntry struct {
 
 // LogStore 负责线程安全内存环形日志缓存与日志文件落盘。
 type LogStore struct {
-	mu      sync.Mutex
-	logPath string
-	file    *os.File
-	entries []LogEntry
-	nextSeq uint64
+	mu        sync.Mutex
+	logPath   string
+	file      *os.File
+	entries   []LogEntry
+	nextSeq   uint64
+	stopCh    chan struct{}
+	doneCh    chan struct{}
+	closeOnce sync.Once
 }
 
 var _ log.PlatformWriter = (*LogStore)(nil)
@@ -132,16 +135,29 @@ func NewLogStore(logPath string) (*LogStore, error) {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return nil, err
 	}
+	l := &LogStore{
+		logPath: logPath,
+		entries: make([]LogEntry, 0, 256),
+		nextSeq: 1,
+	}
+	now := time.Now()
+	// 启动时先处理上次运行遗留的超大活跃日志与归档。
+	if info, err := os.Lstat(logPath); err == nil && info.Mode().IsRegular() && info.Size() >= maxLogFileBytes {
+		archive := logPath + ".1"
+		_ = os.Remove(archive)
+		_ = os.Rename(logPath, archive)
+	}
+	l.mu.Lock()
+	l.cleanupOwnLogsLocked(now)
+	l.mu.Unlock()
+
 	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	return &LogStore{
-		logPath: logPath,
-		file:    f,
-		entries: make([]LogEntry, 0, 256),
-		nextSeq: 1,
-	}, nil
+	l.file = f
+	l.startCleanupLoop()
+	return l, nil
 }
 
 // WriteMessage 实现 sing-box 的 log.PlatformWriter 接口。
@@ -181,14 +197,27 @@ func (l *LogStore) append(level, rawMessage string) {
 
 	if l.file != nil {
 		line := fmt.Sprintf("%s [%s] %s\n", entry.Timestamp, strings.ToUpper(entry.Level), entry.Message)
-		_, _ = l.file.WriteString(line)
-		l.rotateLockedIfNeeded()
+		// 写入前预估，确保活跃文件不超过硬上限。
+		l.rotateLockedIfNeededLocked(int64(len(line)))
+		if l.file != nil {
+			_, _ = l.file.WriteString(line)
+		}
 	}
 }
 
-func (l *LogStore) rotateLockedIfNeeded() {
+// rotateLockedIfNeededLocked 在追加 incoming 字节前检查是否需轮转；incoming<=0 仅检查既有大小。
+func (l *LogStore) rotateLockedIfNeededLocked(incoming int64) {
+	if l.file == nil {
+		return
+	}
 	info, err := l.file.Stat()
-	if err != nil || info.Size() < maxLogFileBytes {
+	if err != nil {
+		return
+	}
+	if incoming < 0 {
+		incoming = 0
+	}
+	if info.Size() == 0 || info.Size()+incoming <= maxLogFileBytes {
 		return
 	}
 	_ = l.file.Close()
@@ -199,6 +228,7 @@ func (l *LogStore) rotateLockedIfNeeded() {
 	} else {
 		l.file = nil
 	}
+	l.cleanupOwnLogsLocked(time.Now())
 }
 
 // Since 返回序号大于 sinceSeq 的日志列表及下一次拉取游标。
@@ -247,31 +277,45 @@ func (l *LogStore) Clear() {
 	}
 }
 
-// Close 关闭日志文件句柄。
+// Close 停止日志清理协程并关闭日志文件句柄。
 func (l *LogStore) Close() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.file != nil {
-		_ = l.file.Close()
-		l.file = nil
-	}
+	l.closeOnce.Do(func() {
+		l.mu.Lock()
+		stopCh := l.stopCh
+		doneCh := l.doneCh
+		l.mu.Unlock()
+		if stopCh != nil {
+			close(stopCh)
+			<-doneCh
+		}
+		l.mu.Lock()
+		if l.file != nil {
+			_ = l.file.Close()
+			l.file = nil
+		}
+		l.mu.Unlock()
+	})
 }
 
 // StatusSnapshot 描述守护进程与内核当前状态。
 type StatusSnapshot struct {
-	DaemonOK              bool     `json:"daemon_ok"`
-	Running               bool     `json:"running"`
-	PID                   int      `json:"pid"`
-	UptimeSec             int64    `json:"uptime_sec"`
-	ActiveTunName         string   `json:"active_tun_name"`
-	ExternalVPNInterfaces []string `json:"external_vpn_interfaces"`
-	Mode                  string   `json:"mode"`
-	SelectedNodeID        string   `json:"selected_node_id"`
-	SelectedNodeName      string   `json:"selected_node_name"`
-	SelectedNodeType      string   `json:"selected_node_type"`
-	LastError             string   `json:"last_error"`
-	ConfigPath            string   `json:"config_path"`
-	LogPath               string   `json:"log_path"`
+	DaemonOK               bool     `json:"daemon_ok"`
+	Running                bool     `json:"running"`
+	PID                    int      `json:"pid"`
+	UptimeSec              int64    `json:"uptime_sec"`
+	ActiveTunName          string   `json:"active_tun_name"`
+	ExternalVPNInterfaces  []string `json:"external_vpn_interfaces"`
+	Mode                   string   `json:"mode"`
+	SelectedNodeID         string   `json:"selected_node_id"`
+	SelectedNodeName       string   `json:"selected_node_name"`
+	SelectedNodeType       string   `json:"selected_node_type"`
+	LastError              string   `json:"last_error"`
+	ConfigPath             string   `json:"config_path"`
+	LogPath                string   `json:"log_path"`
+	LastNetworkResetAt     string   `json:"last_network_reset_at"`
+	LastNetworkResetKind   string   `json:"last_network_reset_kind"`
+	LastNetworkResetReason string   `json:"last_network_reset_reason"`
+	LastNetworkResetError  string   `json:"last_network_reset_error"`
 }
 
 // Service 管理 sing-box 内核生命周期、节点/订阅状态、路由规则与配置持久化。
@@ -294,6 +338,21 @@ type Service struct {
 	startedAt     time.Time
 	activeTunName string
 	lastError     string
+
+	lastNetworkResetAt     string
+	lastNetworkResetKind   string
+	lastNetworkResetReason string
+	lastNetworkResetError  string
+
+	opsSem           chan struct{}
+	netMonMu         sync.Mutex
+	netMonStop       chan struct{}
+	netMonDone       chan struct{}
+	networkCollector func(string) networkSignature
+	networkResetFn   func(context.Context, *box.Box)
+
+	subUpdMu       sync.Mutex
+	subUpdInFlight map[string]*subscriptionUpdateFlight
 }
 
 // NewService 初始化服务目录、日志存储、节点库与默认配置。
@@ -330,6 +389,7 @@ func NewService(dataDir, logDir string) (*Service, error) {
 		ruleMgr:    ruleMgr,
 		dnsMgr:     dnsMgr,
 		traffic:    NewTrafficStats(dataDir),
+		opsSem:     make(chan struct{}, 1),
 	}
 	svc.pingJobs = newPingJobManager(func(results map[string]LatencyResult) {
 		profiles.UpdateLatencies(results)
@@ -623,6 +683,10 @@ func (s *Service) Status() StatusSnapshot {
 	startedAt := s.startedAt
 	ownTun := s.activeTunName
 	lastErr := s.lastError
+	lastResetAt := s.lastNetworkResetAt
+	lastResetKind := s.lastNetworkResetKind
+	lastResetReason := s.lastNetworkResetReason
+	lastResetError := s.lastNetworkResetError
 	s.mu.Unlock()
 
 	var uptime int64
@@ -643,19 +707,23 @@ func (s *Service) Status() StatusSnapshot {
 	}
 
 	return StatusSnapshot{
-		DaemonOK:              true,
-		Running:               running,
-		PID:                   os.Getpid(),
-		UptimeSec:             uptime,
-		ActiveTunName:         ownTun,
-		ExternalVPNInterfaces: extVPN,
-		Mode:                  mode,
-		SelectedNodeID:        nodeID,
-		SelectedNodeName:      nodeName,
-		SelectedNodeType:      nodeType,
-		LastError:             lastErr,
-		ConfigPath:            s.configPath,
-		LogPath:               s.logPath,
+		DaemonOK:               true,
+		Running:                running,
+		PID:                    os.Getpid(),
+		UptimeSec:              uptime,
+		ActiveTunName:          ownTun,
+		ExternalVPNInterfaces:  extVPN,
+		Mode:                   mode,
+		SelectedNodeID:         nodeID,
+		SelectedNodeName:       nodeName,
+		SelectedNodeType:       nodeType,
+		LastError:              lastErr,
+		ConfigPath:             s.configPath,
+		LogPath:                s.logPath,
+		LastNetworkResetAt:     lastResetAt,
+		LastNetworkResetKind:   lastResetKind,
+		LastNetworkResetReason: lastResetReason,
+		LastNetworkResetError:  lastResetError,
 	}
 }
 
@@ -723,6 +791,11 @@ func (s *Service) startBoxInstance(options option.Options, trafficNodeID, traffi
 
 // Start 读取（或可选保存并）启动 sing-box 内核；若检测到外部系统 VPN 且未指定 force，则拒绝启动。
 func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, error) {
+	if !s.acquireOps(context.Background()) {
+		return s.Status(), context.Canceled
+	}
+	defer s.releaseOps()
+
 	var raw []byte
 	var err error
 	var trafficNodeID, trafficNodeName string
@@ -853,11 +926,21 @@ func (s *Service) Start(optionalConfig string, force bool) (StatusSnapshot, erro
 	} else {
 		s.logs.AppendSystem("info", "sing-box core started")
 	}
+	s.startNetworkMonitorLocked(ownTun)
 	return s.Status(), nil
 }
 
 // Stop 关闭正在运行的 sing-box 实例并回收 utun 路由及系统 DNS。
 func (s *Service) Stop() error {
+	// 先让监听协程退出，避免其在等待 opsSem 或继续触发重置时与停止流程互锁。
+	s.stopNetworkMonitor()
+	if !s.acquireOps(context.Background()) {
+		return context.Canceled
+	}
+	defer s.releaseOps()
+	// 获取 opsSem 期间并发的 Start 可能刚启动监听，这里再收尾一次。
+	s.stopNetworkMonitor()
+
 	s.mu.Lock()
 	if !s.running {
 		s.mu.Unlock()

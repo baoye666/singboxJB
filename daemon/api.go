@@ -131,6 +131,26 @@ func NewAPIHandler(svc *Service) http.Handler {
 		writeJSON(w, http.StatusOK, svc.Status())
 	})
 
+	mux.HandleFunc("POST /api/network/reset", func(w http.ResponseWriter, r *http.Request) {
+		status, err := svc.ResetNetwork(r.Context())
+		if err != nil {
+			if errors.Is(err, errCoreNotRunning) {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"code":   "core_not_running",
+					"error":  "核心未运行，无法重置网络；请先启动核心",
+					"status": status,
+				})
+				return
+			}
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"error":  err.Error(),
+				"status": status,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+	})
+
 	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, r *http.Request) {
 		since, _ := strconv.ParseUint(r.URL.Query().Get("since"), 10, 64)
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -400,13 +420,19 @@ func NewAPIHandler(svc *Service) http.Handler {
 			return
 		}
 		var fetchWarning string
+		var updateWarning string
 		if req.FetchNow {
-			if updatedSub, newState, fetchErr := updateSingleSubscription(r, svc, sub); fetchErr != nil {
-				fetchWarning = fetchErr.Error()
+			res, fetchErr := svc.UpdateSubscription(r.Context(), sub)
+			if fetchErr != nil {
+				fetchWarning = sanitizeSubscriptionError(fetchErr)
+				if res.Error != "" {
+					fetchWarning = res.Error
+				}
 				state = svc.Profiles().Snapshot()
 			} else {
-				sub = updatedSub
-				state = newState
+				sub = res.Subscription
+				state = res.State
+				updateWarning = res.Warning
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -414,6 +440,7 @@ func NewAPIHandler(svc *Service) http.Handler {
 			"state":         state,
 			"status":        svc.Status(),
 			"fetch_warning": fetchWarning,
+			"warning":       updateWarning,
 		})
 	})
 
@@ -430,49 +457,51 @@ func NewAPIHandler(svc *Service) http.Handler {
 				writeError(w, http.StatusBadRequest, err)
 				return
 			}
-			updatedSub, state, err := updateSingleSubscription(r, svc, sub)
+			res, err := svc.UpdateSubscription(r.Context(), sub)
 			if err != nil {
-				writeError(w, http.StatusBadRequest, err)
+				writeError(w, http.StatusBadRequest, errors.New(sanitizeSubscriptionError(err)))
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
-				"subscription": updatedSub,
-				"state":        state,
+				"subscription": res.Subscription,
+				"state":        res.State,
 				"status":       svc.Status(),
+				"warning":      res.Warning,
 			})
 			return
 		}
 
-		// 更新全部订阅
+		// 更新全部订阅：并发执行、单条失败隔离，始终以 HTTP 200 返回逐条结果。
 		snapshot := svc.Profiles().Snapshot()
 		if len(snapshot.Subscriptions) == 0 {
 			writeError(w, http.StatusBadRequest, errors.New("暂无可更新的订阅"))
 			return
 		}
-		var updatedCount int
-		var firstErr error
-		for _, sub := range snapshot.Subscriptions {
-			if _, _, err := updateSingleSubscription(r, svc, sub); err != nil {
-				if firstErr == nil {
-					firstErr = fmt.Errorf("%s: %w", sub.Name, err)
+		results := svc.UpdateAllSubscriptions(r.Context(), snapshot.Subscriptions)
+		successCount := 0
+		failedCount := 0
+		var warning string
+		for _, res := range results {
+			if res.OK {
+				successCount++
+				continue
+			}
+			failedCount++
+			if warning == "" {
+				name := res.Name
+				if name == "" {
+					name = "未命名订阅"
 				}
-			} else {
-				updatedCount++
+				warning = fmt.Sprintf("%s: %s", name, res.Error)
 			}
 		}
-		finalState := svc.Profiles().Snapshot()
-		if updatedCount == 0 && firstErr != nil {
-			writeError(w, http.StatusBadRequest, firstErr)
-			return
-		}
-		var warning string
-		if firstErr != nil {
-			warning = firstErr.Error()
-		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"updated_count": updatedCount,
+			"results":       results,
+			"success_count": successCount,
+			"failed_count":  failedCount,
+			"updated_count": successCount,
 			"warning":       warning,
-			"state":         finalState,
+			"state":         svc.Profiles().Snapshot(),
 			"status":        svc.Status(),
 		})
 	})
@@ -594,31 +623,13 @@ func NewAPIHandler(svc *Service) http.Handler {
 	return mux
 }
 
+// updateSingleSubscription 保留旧辅助签名供已有调用方与测试使用，底层走带单飞保护的更新流程。
 func updateSingleSubscription(r *http.Request, svc *Service, sub Subscription) (Subscription, ProfileState, error) {
-	body, err := FetchSubscriptionContent(r.Context(), sub.URL, svc.IsRunning())
-	if err != nil {
-		svc.Profiles().MarkSubscriptionError(sub.ID, err.Error())
-		svc.Logs().AppendSystem("error", fmt.Sprintf("subscription %s fetch failed: %v", sub.Name, err))
-		return Subscription{}, ProfileState{}, err
-	}
-	parsed, err := ParseImportContent(body)
-	if err != nil {
-		svc.Profiles().MarkSubscriptionError(sub.ID, err.Error())
-		svc.Logs().AppendSystem("error", fmt.Sprintf("subscription %s parse failed: %v", sub.Name, err))
-		return Subscription{}, ProfileState{}, err
-	}
-	valid, err := svc.ValidateNodes(parsed)
-	if err != nil {
-		svc.Profiles().MarkSubscriptionError(sub.ID, err.Error())
-		svc.Logs().AppendSystem("error", fmt.Sprintf("subscription %s validation failed: %v", sub.Name, err))
-		return Subscription{}, ProfileState{}, err
-	}
-	updatedSub, state, err := svc.Profiles().ReplaceSubscriptionNodes(sub.ID, valid)
+	res, err := svc.UpdateSubscription(r.Context(), sub)
 	if err != nil {
 		return Subscription{}, ProfileState{}, err
 	}
-	svc.Logs().AppendSystem("info", fmt.Sprintf("subscription %s updated (%d nodes)", sub.Name, len(valid)))
-	return updatedSub, state, nil
+	return res.Subscription, res.State, nil
 }
 
 func decodeJSONBody(r *http.Request, dst any) error {

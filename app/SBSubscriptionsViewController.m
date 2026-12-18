@@ -3,10 +3,82 @@
 #import "SBModels.h"
 #import "SBQRScannerViewController.h"
 
+static NSString *const kSBSubscriptionAutoRefreshEnabledKey = @"SBSubscriptionAutoRefreshEnabled";
+static NSString *const kSBSubscriptionAutoRefreshLastAttemptKey = @"SBSubscriptionAutoRefreshLastAttemptAt";
+static const NSTimeInterval kSBSubscriptionAutoRefreshInterval = 6 * 60 * 60;
+static BOOL sSBSubscriptionAutoRefreshInFlight = NO;
+static NSString *const kSBSubscriptionsAutoRefreshFinishedNotification = @"SBSubscriptionsAutoRefreshFinishedNotification";
+
+static NSString *SBSubFormatBytes(int64_t bytes) {
+	if (bytes <= 0) {
+		return @"0 B";
+	}
+	NSArray<NSString *> *units = @[@"B", @"KB", @"MB", @"GB", @"TB", @"PB"];
+	double value = (double)bytes;
+	NSUInteger unit = 0;
+	while (value >= 1024.0 && unit + 1 < units.count) {
+		value /= 1024.0;
+		unit++;
+	}
+	if (unit == 0) {
+		return [NSString stringWithFormat:@"%lld B", (long long)bytes];
+	}
+	if (value < 10.0) {
+		return [NSString stringWithFormat:@"%.2f %@", value, units[unit]];
+	}
+	if (value < 100.0) {
+		return [NSString stringWithFormat:@"%.1f %@", value, units[unit]];
+	}
+	return [NSString stringWithFormat:@"%.0f %@", value, units[unit]];
+}
+
+static NSString *SBSubFormatExpireDate(int64_t expire) {
+	static NSDateFormatter *formatter = nil;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		formatter = [[NSDateFormatter alloc] init];
+		formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+		formatter.dateFormat = @"yyyy-MM-dd";
+	});
+	NSDate *date = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)expire];
+	return [formatter stringFromDate:date];
+}
+
+static NSString *SBSubUsageText(SBSubscriptionUserInfoModel * _Nullable info) {
+	if (info == nil) {
+		return @"";
+	}
+	NSMutableArray<NSString *> *parts = [NSMutableArray array];
+	int64_t used = info.usedBytes;
+	if (info.total > 0) {
+		double percent = (double)used * 100.0 / (double)info.total;
+		if (percent < 0.0) {
+			percent = 0.0;
+		}
+		if (percent > 100.0) {
+			percent = 100.0;
+		}
+		[parts addObject:[NSString stringWithFormat:@"已用 %@ / %@ (%.0f%%)", SBSubFormatBytes(used), SBSubFormatBytes(info.total), percent]];
+	} else if (used > 0) {
+		[parts addObject:[NSString stringWithFormat:@"已用 %@", SBSubFormatBytes(used)]];
+	}
+	if (info.expire > 0) {
+		NSDate *expiry = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)info.expire];
+		NSString *dateText = SBSubFormatExpireDate(info.expire);
+		if ([expiry timeIntervalSinceNow] < 0) {
+			[parts addObject:[NSString stringWithFormat:@"已到期 %@", dateText]];
+		} else {
+			[parts addObject:[NSString stringWithFormat:@"到期 %@", dateText]];
+		}
+	}
+	return [parts componentsJoinedByString:@" · "];
+}
+
 @interface SBSubTableCell : UITableViewCell
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *urlLabel;
 @property (nonatomic, strong) UILabel *metaLabel;
+@property (nonatomic, strong) UILabel *infoLabel;
 @end
 
 @implementation SBSubTableCell
@@ -32,6 +104,13 @@
 		_metaLabel.numberOfLines = 2;
 		[self.contentView addSubview:_metaLabel];
 
+		_infoLabel = [[UILabel alloc] init];
+		_infoLabel.translatesAutoresizingMaskIntoConstraints = NO;
+		_infoLabel.font = [UIFont systemFontOfSize:11.5];
+		_infoLabel.textColor = [UIColor secondaryLabelColor];
+		_infoLabel.numberOfLines = 2;
+		[self.contentView addSubview:_infoLabel];
+
 		[NSLayoutConstraint activateConstraints:@[
 			[_titleLabel.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:10.0],
 			[_titleLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16.0],
@@ -44,7 +123,11 @@
 			[_metaLabel.topAnchor constraintEqualToAnchor:_urlLabel.bottomAnchor constant:4.0],
 			[_metaLabel.leadingAnchor constraintEqualToAnchor:_titleLabel.leadingAnchor],
 			[_metaLabel.trailingAnchor constraintEqualToAnchor:_titleLabel.trailingAnchor],
-			[_metaLabel.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-10.0],
+
+			[_infoLabel.topAnchor constraintEqualToAnchor:_metaLabel.bottomAnchor constant:2.0],
+			[_infoLabel.leadingAnchor constraintEqualToAnchor:_titleLabel.leadingAnchor],
+			[_infoLabel.trailingAnchor constraintEqualToAnchor:_titleLabel.trailingAnchor],
+			[_infoLabel.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-10.0],
 		]];
 	}
 	return self;
@@ -57,6 +140,7 @@
 @property (nonatomic, strong) UIRefreshControl *refreshControl;
 @property (nonatomic, strong) UILabel *emptyLabel;
 @property (nonatomic, strong) NSArray<SBSubscriptionModel *> *subscriptions;
+@property (nonatomic, strong) UISwitch *autoRefreshSwitch;
 @end
 
 @implementation SBSubscriptionsViewController
@@ -81,13 +165,19 @@
 	self.tableView.dataSource = self;
 	self.tableView.delegate = self;
 	self.tableView.rowHeight = UITableViewAutomaticDimension;
-	self.tableView.estimatedRowHeight = 76.0;
+	self.tableView.estimatedRowHeight = 96.0;
 	[self.tableView registerClass:[SBSubTableCell class] forCellReuseIdentifier:@"SubCell"];
 	[self.view addSubview:self.tableView];
 
 	self.refreshControl = [[UIRefreshControl alloc] init];
 	[self.refreshControl addTarget:self action:@selector(updateAllTapped) forControlEvents:UIControlEventValueChanged];
 	self.tableView.refreshControl = self.refreshControl;
+
+	[self setupAutoRefreshHeader];
+	[[NSNotificationCenter defaultCenter] addObserver:self
+	                                         selector:@selector(autoRefreshDidFinish:)
+	                                             name:kSBSubscriptionsAutoRefreshFinishedNotification
+	                                           object:nil];
 
 	self.emptyLabel = [[UILabel alloc] init];
 	self.emptyLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -111,6 +201,36 @@
 		[self.emptyLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:32.0],
 		[self.emptyLabel.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-32.0],
 	]];
+}
+
+- (void)dealloc {
+	[[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)setupAutoRefreshHeader {
+	UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, self.view.bounds.size.width, 44.0)];
+	header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+
+	UILabel *label = [[UILabel alloc] init];
+	label.translatesAutoresizingMaskIntoConstraints = NO;
+	label.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
+	label.textColor = [UIColor secondaryLabelColor];
+	label.text = @"自动刷新（每 6 小时）";
+	[header addSubview:label];
+
+	self.autoRefreshSwitch = [[UISwitch alloc] init];
+	self.autoRefreshSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+	self.autoRefreshSwitch.on = [SBSubscriptionsViewController subscriptionAutoRefreshEnabled];
+	[self.autoRefreshSwitch addTarget:self action:@selector(autoRefreshSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+	[header addSubview:self.autoRefreshSwitch];
+
+	[NSLayoutConstraint activateConstraints:@[
+		[label.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:20.0],
+		[label.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+		[self.autoRefreshSwitch.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-20.0],
+		[self.autoRefreshSwitch.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+	]];
+	self.tableView.tableHeaderView = header;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -182,7 +302,7 @@
 				[self.tableView reloadData];
 			}
 			if (warning.length > 0) {
-				[self showAlertTitle:@"已保存，但拉取订阅失败" message:warning];
+				[self showAlertTitle:@"订阅已保存" message:warning];
 			}
 		}];
 	}]];
@@ -194,7 +314,7 @@
 		[self.refreshControl endRefreshing];
 		return;
 	}
-	[[SBDaemonClient sharedClient] updateSubscriptionID:nil completion:^(SBProfileStateModel * _Nullable state, NSString * _Nullable warning, NSError * _Nullable error) {
+	[[SBDaemonClient sharedClient] updateAllSubscriptionsWithCompletion:^(NSArray<SBSubscriptionUpdateResultModel *> * _Nullable results, SBProfileStateModel * _Nullable state, SBStatusModel * _Nullable status, NSError * _Nullable error) {
 		[self.refreshControl endRefreshing];
 		if (state) {
 			self.subscriptions = state.subscriptions ?: @[];
@@ -203,9 +323,32 @@
 		}
 		if (error) {
 			[self showAlertTitle:@"更新失败" message:error.localizedDescription];
-		} else if (warning.length > 0) {
-			[self showAlertTitle:@"部分订阅更新失败" message:warning];
+			return;
 		}
+		if (results.count == 0) {
+			return;
+		}
+		NSInteger successCount = 0;
+		NSInteger failedCount = 0;
+		NSMutableArray<NSString *> *lines = [NSMutableArray array];
+		for (SBSubscriptionUpdateResultModel *result in results) {
+			NSString *displayName = result.name.length > 0 ? result.name : result.subID;
+			if (result.ok) {
+				successCount += 1;
+				NSMutableString *line = [NSMutableString stringWithFormat:@"成功：%@（%ld 个节点）", displayName, (long)result.nodeCount];
+				if (result.warning.length > 0) {
+					[line appendFormat:@"\n提示：%@", result.warning];
+				}
+				[lines addObject:line];
+			} else {
+				failedCount += 1;
+				NSString *reason = result.errorMessage.length > 0 ? result.errorMessage : @"更新失败";
+				[lines addObject:[NSString stringWithFormat:@"失败：%@（%@）", displayName, reason]];
+			}
+		}
+		NSString *summary = [NSString stringWithFormat:@"成功 %ld 个，失败 %ld 个", (long)successCount, (long)failedCount];
+		NSString *message = [NSString stringWithFormat:@"%@\n%@", summary, [lines componentsJoinedByString:@"\n"]];
+		[self showAlertTitle:(failedCount > 0 ? @"部分订阅更新失败" : @"订阅更新完成") message:message];
 	}];
 }
 
@@ -228,6 +371,9 @@
 		NSString *timeStr = sub.updatedAt.length > 0 ? sub.updatedAt : @"尚未更新";
 		cell.metaLabel.text = [NSString stringWithFormat:@"%ld 个节点 · 更新时间: %@", (long)sub.nodeCount, timeStr];
 	}
+	NSString *usageText = SBSubUsageText(sub.userInfo);
+	cell.infoLabel.text = usageText;
+	cell.infoLabel.hidden = usageText.length == 0;
 	return cell;
 }
 
@@ -244,6 +390,8 @@
 			}
 			if (error) {
 				[self showAlertTitle:@"更新失败" message:error.localizedDescription];
+			} else if (warning.length > 0) {
+				[self showAlertTitle:@"订阅已更新" message:warning];
 			}
 		}];
 	}]];
@@ -277,6 +425,54 @@
 	UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
 	[alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
 	[self presentViewController:alert animated:YES completion:nil];
+}
+
+#pragma mark - 自动刷新
+
+- (void)autoRefreshSwitchChanged:(UISwitch *)sender {
+	[SBSubscriptionsViewController setSubscriptionAutoRefreshEnabled:sender.on];
+}
+
+- (void)autoRefreshDidFinish:(NSNotification *)notification {
+	SBProfileStateModel *state = [notification.object isKindOfClass:[SBProfileStateModel class]] ? notification.object : nil;
+	if (!state) {
+		return;
+	}
+	self.subscriptions = state.subscriptions ?: @[];
+	self.emptyLabel.hidden = self.subscriptions.count > 0;
+	[self.tableView reloadData];
+}
+
++ (BOOL)subscriptionAutoRefreshEnabled {
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	if ([defaults objectForKey:kSBSubscriptionAutoRefreshEnabledKey] == nil) {
+		return YES;
+	}
+	return [defaults boolForKey:kSBSubscriptionAutoRefreshEnabledKey];
+}
+
++ (void)setSubscriptionAutoRefreshEnabled:(BOOL)enabled {
+	[[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kSBSubscriptionAutoRefreshEnabledKey];
+}
+
++ (void)performAutoRefreshIfDue {
+	if (![self subscriptionAutoRefreshEnabled] || sSBSubscriptionAutoRefreshInFlight) {
+		return;
+	}
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+	NSTimeInterval lastAttempt = [defaults doubleForKey:kSBSubscriptionAutoRefreshLastAttemptKey];
+	if (lastAttempt > 0.0 && now >= lastAttempt && now - lastAttempt < kSBSubscriptionAutoRefreshInterval) {
+		return;
+	}
+	sSBSubscriptionAutoRefreshInFlight = YES;
+	[defaults setDouble:now forKey:kSBSubscriptionAutoRefreshLastAttemptKey];
+	[[SBDaemonClient sharedClient] updateAllSubscriptionsWithCompletion:^(NSArray<SBSubscriptionUpdateResultModel *> * _Nullable results, SBProfileStateModel * _Nullable state, SBStatusModel * _Nullable status, NSError * _Nullable error) {
+		sSBSubscriptionAutoRefreshInFlight = NO;
+		if (state) {
+			[[NSNotificationCenter defaultCenter] postNotificationName:kSBSubscriptionsAutoRefreshFinishedNotification object:state];
+		}
+	}];
 }
 
 @end

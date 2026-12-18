@@ -16,3 +16,7 @@ func (m *SystemDNSManager) Apply(_ string) error {
 }
 
 func (m *SystemDNSManager) Restore() {}
+
+func (m *SystemDNSManager) EnsureApplied() error {
+	return nil
+}

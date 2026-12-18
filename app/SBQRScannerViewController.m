@@ -473,7 +473,7 @@ didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)metadataObjects
 				onSubscriptionSaved();
 			}
 			if (warning.length > 0) {
-				[self showAlertOn:hostVC title:@"订阅已保存，但拉取失败" message:warning];
+				[self showAlertOn:hostVC title:@"订阅已保存" message:warning];
 			} else {
 				[self showToastOn:hostVC message:[NSString stringWithFormat:@"订阅“%@”已导入 (%ld 个节点)", sub.name, (long)sub.nodeCount]];
 			}

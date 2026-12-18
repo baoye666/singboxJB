@@ -7,6 +7,10 @@
 
 @implementation SBAppDelegate
 
+- (void)applicationWillEnterForeground:(UIApplication *)application {
+	[SBSubscriptionsViewController performAutoRefreshIfDue];
+}
+
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
 	self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
 
@@ -44,7 +48,16 @@
 	tabBar.viewControllers = @[nodesNav, subsNav, routingNav, logsNav, connectionsNav];
 	self.window.rootViewController = tabBar;
 	[self.window makeKeyAndVisible];
+	[[NSNotificationCenter defaultCenter] addObserver:self
+	                                         selector:@selector(applicationWillEnterForeground:)
+	                                             name:UIApplicationWillEnterForegroundNotification
+	                                           object:nil];
+	[SBSubscriptionsViewController performAutoRefreshIfDue];
 	return YES;
+}
+
+- (void)dealloc {
+	[[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 @end

@@ -25,6 +25,9 @@ FOUNDATION_EXPORT NSString * const SBDaemonErrorFieldKey;
                completion:(void (^)(SBStatusModel * _Nullable status, NSArray<NSString *> * _Nullable conflictInterfaces, NSError * _Nullable error))completion;
 - (void)stopServiceWithCompletion:(void (^)(SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
 
+/// 手动触发一次核心网络重置（清理滞留连接并刷新 DNS）。核心未运行时返回 HTTP 409 明确错误，不会启动核心。
+- (NSURLSessionDataTask * _Nullable)resetNetworkWithCompletion:(void (^)(SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
+
 - (void)fetchConfigWithCompletion:(void (^)(NSString * _Nullable configJSON, NSError * _Nullable error))completion;
 - (void)saveConfig:(NSString *)configJSON completion:(void (^)(NSString * _Nullable savedJSON, NSError * _Nullable error))completion;
 - (void)resetConfigWithCompletion:(void (^)(NSString * _Nullable savedJSON, NSError * _Nullable error))completion;
@@ -78,6 +81,8 @@ FOUNDATION_EXPORT NSString * const SBDaemonErrorFieldKey;
                 completion:(void (^)(SBSubscriptionModel * _Nullable sub, SBProfileStateModel * _Nullable state, NSString * _Nullable warning, NSError * _Nullable error))completion;
 - (void)updateSubscriptionID:(NSString * _Nullable)subID
                   completion:(void (^)(SBProfileStateModel * _Nullable state, NSString * _Nullable warning, NSError * _Nullable error))completion;
+/// 一键更新全部订阅，返回逐条结果；单条失败不影响其他订阅。
+- (void)updateAllSubscriptionsWithCompletion:(void (^)(NSArray<SBSubscriptionUpdateResultModel *> * _Nullable results, SBProfileStateModel * _Nullable state, SBStatusModel * _Nullable status, NSError * _Nullable error))completion;
 - (void)deleteSubscriptionID:(NSString *)subID
                   completion:(void (^)(SBProfileStateModel * _Nullable state, NSError * _Nullable error))completion;
 

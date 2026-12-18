@@ -105,13 +105,48 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
+# entitlements/ 内容哈希（按相对路径排序，路径+内容参与摘要）
+compute_entitlements_hash() {
+  python3 - "$PROJECT_DIR/entitlements" <<'PYEOF'
+import hashlib
+import os
+import sys
+
+root = sys.argv[1]
+digest = hashlib.sha256()
+for dirpath, dirnames, filenames in os.walk(root):
+    dirnames.sort()
+    for name in sorted(filenames):
+        path = os.path.join(dirpath, name)
+        rel = os.path.relpath(path, root).replace(os.sep, "/")
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        with open(path, "rb") as handle:
+            digest.update(handle.read())
+        digest.update(b"\0")
+print(digest.hexdigest())
+PYEOF
+}
+
 echo "[1/5] 同步源码到构建目录: $BUILD_DIR"
 mkdir -p "$BUILD_DIR"
+CURRENT_ENTS_HASH="$(compute_entitlements_hash)"
+ENT_HASH_FILE="$BUILD_DIR/.entitlements.sha256"
+PREVIOUS_ENTS_HASH=""
+if [ -f "$ENT_HASH_FILE" ]; then
+  PREVIOUS_ENTS_HASH="$(tr -d '\r\n' < "$ENT_HASH_FILE")"
+fi
+if [ "$CURRENT_ENTS_HASH" != "$PREVIOUS_ENTS_HASH" ]; then
+  echo "  entitlements/ 内容相对上次成功构建已变化（或首次构建），清理 Theos 缓存以强制 App 重签: $BUILD_DIR/.theos"
+  rm -rf "$BUILD_DIR/.theos"
+fi
+
 rsync -a --delete \
   --exclude 'packages' \
   --exclude '.theos' \
   --exclude '.git' \
   --exclude 'layout/usr' \
+  --exclude '.entitlements.sha256' \
   "$PROJECT_DIR/" "$BUILD_DIR/"
 
 # 修正从 Windows 同步过来的目录/文件权限与换行符（避免 0777 触发 dpkg-deb 报错）
@@ -416,6 +451,9 @@ python3 "$VERIFY_PY" deb "$DEB_FILE" \
   "var/jb/usr/libexec/singboxjb/singboxd:entitlements/singboxd.plist" \
   "var/jb/Applications/SingBoxJB.app/SingBoxJB:entitlements/app.plist" \
   "var/jb/Applications/SingBoxJB.app/PlugIns/SingBoxJBWidget.appex/SingBoxJBWidget:"
+
+# 仅在整包构建与 entitlement 校验都通过后记录本次权限哈希；失败则保留旧值，下次仍会重新清理缓存。
+printf '%s\n' "$CURRENT_ENTS_HASH" > "$ENT_HASH_FILE"
 
 echo "[5/5] 复制安装包回 $PROJECT_DIR/packages/..."
 mkdir -p "$PROJECT_DIR/packages"

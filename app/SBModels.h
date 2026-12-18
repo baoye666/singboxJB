@@ -16,6 +16,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *lastError;
 @property (nonatomic, copy) NSString *configPath;
 @property (nonatomic, copy) NSString *logPath;
+@property (nonatomic, copy) NSString *lastNetworkResetAt;
+@property (nonatomic, copy) NSString *lastNetworkResetKind;
+@property (nonatomic, copy) NSString *lastNetworkResetReason;
+@property (nonatomic, copy) NSString *lastNetworkResetError;
 @end
 
 /// 单条流量通道的速率与累计值，单位均为字节。
@@ -68,6 +72,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong) SBTrafficModel *traffic;
 @property (nonatomic, copy) NSString *connectionsError;
 @property (nonatomic, copy) NSArray<SBConnectionModel *> *connections;
+@property (nonatomic, copy) NSString *lastNetworkResetAt;
+@property (nonatomic, copy) NSString *lastNetworkResetKind;
+@property (nonatomic, copy) NSString *lastNetworkResetReason;
+@property (nonatomic, copy) NSString *lastNetworkResetError;
 + (instancetype)fromDictionary:(NSDictionary *)dict;
 @end
 
@@ -78,6 +86,17 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *message;
 @end
 
+/// 订阅响应头 subscription-userinfo 的可选流量/到期信息（单位：字节、Unix 秒）。
+@interface SBSubscriptionUserInfoModel : NSObject
+@property (nonatomic, assign) int64_t upload;
+@property (nonatomic, assign) int64_t download;
+@property (nonatomic, assign) int64_t total;
+@property (nonatomic, assign) int64_t expire;
++ (instancetype)fromDictionary:(NSDictionary *)dict;
+- (int64_t)usedBytes;
+- (BOOL)hasTrafficInfo;
+@end
+
 @interface SBSubscriptionModel : NSObject
 @property (nonatomic, copy) NSString *subID;
 @property (nonatomic, copy) NSString *name;
@@ -85,6 +104,19 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *updatedAt;
 @property (nonatomic, assign) NSInteger nodeCount;
 @property (nonatomic, copy) NSString *lastError;
+@property (nonatomic, strong, nullable) SBSubscriptionUserInfoModel *userInfo;
++ (instancetype)fromDictionary:(NSDictionary *)dict;
+@end
+
+/// 批量/单条订阅更新结果（POST /api/subscriptions/update）。
+@interface SBSubscriptionUpdateResultModel : NSObject
+@property (nonatomic, copy) NSString *subID;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, assign) BOOL ok;
+@property (nonatomic, assign) NSInteger nodeCount;
+@property (nonatomic, assign) BOOL selectionChanged;
+@property (nonatomic, copy) NSString *warning;
+@property (nonatomic, copy) NSString *errorMessage;
 + (instancetype)fromDictionary:(NSDictionary *)dict;
 @end
 

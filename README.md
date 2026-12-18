@@ -1,74 +1,94 @@
-```markdown
-# singboxJB
+# SingBoxJB
 
-> ⚠️ **项目处于早期活跃开发阶段（当前版本：`v0.3.5`）**  
-> 本说明文档为暂行版本，功能、接口及配置结构后续可能会有调整，详细更新记录请见 [CHANGELOG.md](./CHANGELOG.md)。
+> 当前版本：`v0.3.8`。详细变更记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
-**singboxJB** 是一个面向越狱 iOS 设备的 `sing-box` 代理守护进程与系统集成工具（Go + Objective-C），提供后台服务管理与控制中心原生快捷控制。
-
----
+**SingBoxJB** 是面向 Rootless 越狱 iOS 设备的 `sing-box` 代理守护进程与原生管理客户端（Go + Objective-C），提供后台代理服务、节点与订阅管理、实时连接监控，以及控制中心快捷控制。
 
 ## 当前特性
 
-- **守护进程管理**：在越狱环境下运行与管理 `sing-box` 后台代理服务。
-- **控制中心原生模块（CC Module）**：
-  - 点击快速启停代理守护进程，并与主界面状态保持同步。
-  - 长按呼出原生节点切换菜单，支持在代理停止状态下直接切换目标节点（不触发自动启动）。
-- **轻量化打包**：编译阶段启用 `-ldflags "-s -w"` 裁剪符号表，减小 `.deb` 安装包体积。
+### 守护进程与网络
+
+- **后台守护进程**：`singboxd` LaunchDaemon 内置 `sing-box`，在 Rootless 环境（`/var/jb`）下管理代理生命周期，默认监听 `127.0.0.1:19099` 本地 HTTP API。
+- **配置模式**：支持 `direct`、`rule` 与自定义配置，规则引擎支持 `geosite` / `geoip` 路由、域名与 IP 规则及 `direct` / `proxy` / `reject` 动作。
+- **系统 DNS 接管**：运行期间通过 `SCDynamicStore` 将系统 DNS 指向 TUN 内置 DNS，停止或异常退出后自动恢复原始配置。
+- **切网自愈**：核心运行态下监听主网络服务、主接口、默认路由与接口地址变化（2 秒轮询、2 秒稳定防抖、10 秒冷却），有效切网或路由变化时调用内核 `ResetNetwork` 清理滞留连接并刷新 DNS/路由状态。不会重启 `sing-box` 进程；停止态不触发任何动作。重置记录仅保存在内存中并通过状态与连接接口展示。
+- **手动重置网络**：App「连接」页提供一键「重置网络」，运行中立即执行一次网络重置，并显示上次重置时间、原因与结果；核心停止时返回明确提示，不会自动拉起核心。
+- **实时流量与连接监控**：主界面与小组件展示代理/直连速率及会话累计流量；「连接」页展示活跃连接、命中规则、出站、时长与流量，支持搜索、筛选、单条断开与全部断开。Clash API 仅绑定 `127.0.0.1` 并使用每次启动随机生成的密钥，不写入配置文件与日志。
+
+### 节点、订阅与工具
+
+- **多协议节点**：支持 VLESS、VMess、Trojan、Shadowsocks、Hysteria2、TUIC、Naive、AnyTLS、SOCKS、HTTP 的分享链接、订阅导入与手动节点表单（v0.3.6 起，字段按协议交叉校验）。
+- **订阅管理增强**：解析 `subscription-userinfo` 响应头并持久化流量（已用/总量与进度）和到期时间，缺失字段自动隐藏；更新全部订阅时并发 3 路、逐条隔离结果，并保持当前选中节点（优先按名称匹配，同名再按协议/服务器/端口；节点消失时回退并提示）。更新不会自动重启核心；停止态不会启动核心。
+- **自动刷新订阅**：App 启动与回到前台时按 6 小时间隔静默检查更新（不做 daemon 后台定时任务）；订阅页提供「自动刷新（每 6 小时）」开关，默认开启，状态保存在 `UserDefaults`。
+- **测速与排序**：批量并发测速任务（6 并发、单次 3 秒超时、仅超时重试一次），节点列表支持按延迟升序排列。
+- **克隆与分享**：节点可克隆为手动节点，生成标准分享链接与离线二维码（纯 CPU `qrcodegen`），支持复制、系统分享与保存到相册。
+- **隐私保护**：订阅 URL、响应头、节点密钥与 Token 不会写入日志或持久化为错误提示文本；错误信息与日志会隐藏链接与敏感参数。
+
+### 控制中心与日志
+
+- **控制中心原生模块（CC Module）**：短按启停代理并与 App 状态同步；长按呼出节点切换菜单，停止态切换节点不会自动启动核心；需要 `CCSupport`。
+- **日志自动清理与轮转**：`singbox.log` 单文件上限 2 MB，超过阈值自动轮转为 `singbox.log.1`（最多保留 1 份历史归档）；LaunchDaemon 的 `daemon-stdout.log` / `daemon-stderr.log` 单文件上限 512 KB，采用 `copytruncate` 安全轮转（不 unlink 已打开的句柄），最多保留 1 份归档；归档超过 7 天自动删除。守护进程启动时与运行期间每 10 分钟检查一次，仅处理自身日志目录内文件，不会触碰系统 CrashReporter 的 `.ips` 日志。
 
 ## 运行环境
 
-- **设备与系统**：已越狱的 iOS 设备（实测环境：iOS 16 / Dopamine Rootless 越狱）
-- **依赖组件**：控制中心模块需配合越狱控制中心扩展框架（如 `CCSupport`）使用
+- **设备与系统**：Rootless 越狱的 `arm64` iOS 设备；实测环境为 iOS 16 / Dopamine Rootless（`/var/jb`）。
+- **安装包依赖**：`firmware (>= 15.0)`；控制中心模块需配合越狱控制中心扩展框架（如 `CCSupport`）使用。
 
 ## 安装方法
 
-1. 前往本仓库的 [Releases](https://github.com/baoye666/singboxJB/releases) 页面，下载最新版本的 `.deb` 安装包。
-2. 通过 **Sileo / Zebra** 直接导入安装，或通过 SSH 传输至设备后执行：
+1. 前往仓库 [Releases](https://github.com/baoye666/singboxJB/releases) 下载最新版本安装包，或从源码构建。
+2. 通过 **Sileo / Zebra** 导入安装，或经 SSH 传输到设备后执行：
+
    ```bash
-   dpkg -i singboxjb_*.deb
+   dpkg -i com.baoye.singboxjb_*.deb
    sbreload
+   ```
 
-```
-
-3. 注销重启桌面（Respring）后，前往 **系统设置 -> 控制中心** 添加对应模块即可使用。
+3. 前往 **系统设置 → 控制中心** 添加「代理」模块即可使用（需已安装 `CCSupport`）。
 
 ## 从源码构建
 
-完整安装包（含控制中心模块）**仅支持在 macOS 环境下构建**，以避免非 Darwin 环境下因 SDK 与指针认证（`arm64e` PAC）差异导致控制中心模块异常。
+完整安装包（含控制中心模块）**仅支持在 macOS 环境下构建**。Linux/WSL 下传入 `--with-cc` 或 `INCLUDE_CC=1` 会直接报错退出：非 Darwin 工具链不会为 Objective-C 元数据签发 `arm64e` ptrauth 重定位，产物在 iOS 16 SpringBoard 装载时会异常。
 
 ```bash
-# 仅构建核心包
-./scripts/build_deb.sh
+# 仅构建 daemon + App + Widget（不含控制中心模块）
+bash scripts/build_deb.sh
 
-# 在 macOS 上构建包含控制中心模块的完整 Deb 包
-./scripts/build_deb.sh --with-cc
-
+# 在 macOS 上构建包含控制中心模块的完整安装包
+bash scripts/build_deb.sh --with-cc
 ```
 
-> 构建产物默认输出至 `packages/` 目录（已加入 `.gitignore`）。
+- 构建依赖：Theos、iOS 16.5 SDK、Go、Python 3、rsync；构建产物输出到 `packages/`（已加入 `.gitignore`）。
+- `scripts/build_deb.sh` 会校验包内 `singboxd`、`SingBoxJB` 与 Widget 的签名 entitlement。
+- **权限重签防呆**：脚本根据 `entitlements/` 内容哈希决定是否清理 `$BUILD_DIR/.theos`。首次构建或权限文件相对上次成功构建发生变化时会自动清缓存强制重签；未变化时保留缓存。哈希文件仅在整包打包与签名校验全部通过后更新。
+- 单独运行 Go 单元测试（Linux/WSL 可执行，不需要 macOS）：
+
+  ```bash
+  cd daemon
+  go test -tags "with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_clash_api" ./...
+  ```
+
+## 目录结构
+
+- `daemon/`：Go 守护进程（HTTP API、订阅解析与更新、节点存储、配置生成、DNS 接管、网络自愈、日志存储与清理、连接/流量/延迟统计）。
+- `app/`：UIKit 主 App、节点/订阅/路由/连接/分享与手动节点表单页面、Widget 扩展。
+- `cc/`：控制中心模块，由 macOS 工具链单独构建后打入安装包。
+- `entitlements/`、`layout/`、`control`：Rootless 安装布局与权限声明。
+- `scripts/`：构建脚本与 CC 工具链准备脚本。
 
 ## 后续计划
 
-* [ ] 补充完整的配置说明与界面截图
-* [ ] 完善节点分组与更多运行状态展示
-* [ ] 持续优化多版本越狱环境兼容性
+- [ ] 补充完整的配置说明与界面截图
+- [ ] 持续优化多版本越狱环境兼容性
 
 ## 免责声明
 
-本项目仅供学习与技术研究使用，请严格遵守当地法律法规。使用本项目所产生的一切后果由使用者自行承担。
+本项目仅供学习与技术研究使用，请严格遵守当地法律法规及网络服务提供方的使用条款。使用本项目所产生的一切后果由使用者自行承担。
 
 ## License
 
-待补充（如 MIT / GPL-3.0）
+本项目以 **GPL-3.0-or-later** 许可发布，完整协议文本见 [LICENSE](./LICENSE)。
 
-```
-
----
-
-提交前顺手核对三处细节即可：
-1. **包文件名**：安装命令里的 `singboxjb_*.deb` 改成你 `scripts/build_deb.sh` 实际输出的包名前缀。
-2. **控制中心依赖**：如果你在 `control` 文件里声明的不是 `CCSupport`（例如 `com.opa334.ccsupport` 或其他依赖），把“运行环境”一栏对齐。
-3. **开源协议**：确认打算采用 MIT 还是 GPL-3.0 后，顺便在仓库根目录补一个 `LICENSE` 文件。
-
-```
+- 守护进程内置并依赖 [sing-box](https://github.com/SagerNet/sing-box)（Copyright (C) 2022 nekohasekai），同样按 GPL-3.0-or-later 授权。根据其上游附加声明：**未经事先许可，任何衍生作品不得使用该名称或暗示与该应用存在关联**。SingBoxJB 并非 sing-box 官方发行版，与上游项目不存在隶属或背书关系。
+- `daemon/third_party/sing-tun` 为仓库内置的第三方代码，保留其原有 [LICENSE](./daemon/third_party/sing-tun/LICENSE)。
+- App 内置的二维码编码器 `qrcodegen` 按 MIT 许可分发。
